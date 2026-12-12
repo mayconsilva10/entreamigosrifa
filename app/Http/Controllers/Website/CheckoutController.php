@@ -13,7 +13,6 @@ use App\Services\MercadoPago;
 use App\Services\NumberPaymentSync;
 use App\Support\Cpf;
 use App\Support\LegacyView;
-use App\Support\Media;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\JsonResponse;
@@ -214,16 +213,6 @@ class CheckoutController extends SiteController
         }
 
         return $result;
-    }
-
-    /** Foto e título da rifa no topo do card, para o colaborador saber de qual rifa é o pagamento. */
-    private function raffleSummary(Raffle $raffle): string
-    {
-        $photo = $raffle->photosList()[0] ?? null;
-        $image = $photo ? '<img class="rf-finish__thumb" src="'.e(Media::url($photo)).'" alt="" width="56" height="56">' : '';
-
-        return '<div class="rf-finish__raffle">'.$image
-            .'<div><small>'.e(__('raffle.finish_raffle_label')).'</small><strong>'.e($raffle->title).'</strong></div></div>';
     }
 
     /**

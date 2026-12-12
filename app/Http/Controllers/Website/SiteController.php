@@ -4,8 +4,10 @@ namespace App\Http\Controllers\Website;
 
 use App\Http\Controllers\Controller;
 use App\Models\Customer;
+use App\Models\Raffle;
 use App\Support\GlobalNotice;
 use App\Support\LegacyView;
+use App\Support\Media;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Vite;
 
@@ -59,6 +61,16 @@ abstract class SiteController extends Controller
             'viteAssets' => $viteAssets,
             'bodyClass' => $bodyClass,
         ]);
+    }
+
+    /** Foto e título da rifa no topo do card, para o visitante saber de qual rifa se trata (cards rf-finish). */
+    protected function raffleSummary(Raffle $raffle): string
+    {
+        $photo = $raffle->photosList()[0] ?? null;
+        $image = $photo ? '<img class="rf-finish__thumb" src="'.e(Media::url($photo)).'" alt="" width="56" height="56">' : '';
+
+        return '<div class="rf-finish__raffle">'.$image
+            .'<div><small>'.e(__('raffle.finish_raffle_label')).'</small><strong>'.e($raffle->title).'</strong></div></div>';
     }
 
     protected function header(bool $innerPage = true): string

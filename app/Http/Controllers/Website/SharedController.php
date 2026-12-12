@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\Website;
 
-use App\Http\Controllers\Admin\CheckoutController as AdminCheckoutController;
 use App\Models\Customer;
 use App\Models\NumberPayment;
 use App\Models\Raffle;
@@ -11,6 +10,7 @@ use App\Services\MercadoPago;
 use App\Services\NumberPaymentSync;
 use App\Services\RafflePublicStats;
 use App\Support\Device;
+use App\Support\GlobalNotice;
 use App\Support\LegacyView;
 use App\Support\Media;
 use App\Support\OgImage;
@@ -40,7 +40,7 @@ class SharedController extends SiteController
                 return redirect('/share/'.$raffle->share_code);
             }
 
-            return $this->renderMasterShared(__('raffle.page_payment'), AdminCheckoutController::paymentPage('website', $raffle, $mp, 'sortitionWebsite'));
+            return $this->awaitingRelease($raffle);
         }
 
         if ($raffle->status === Raffle::STATUS_FINISHED) {
@@ -61,6 +61,28 @@ class SharedController extends SiteController
             $this->viteAssets(),
             $isMobile ? 'rf-mobile' : '',
         );
+    }
+
+    /**
+     * Rifa ainda não liberada: card "em preparação" no padrão das telas de pagamento do site.
+     * O dono logado no painel vai direto ao checkout da liberação; os demais visitantes só veem o aviso.
+     */
+    private function awaitingRelease(Raffle $raffle): string
+    {
+        $checkoutUrl = e(url('/admin/'.$raffle->id.'/checkout'));
+        $isOwner = auth('admin')->id() === $raffle->customer_id;
+
+        $action = $isOwner
+            ? '<a class="rf-btn rf-btn--primary rf-btn--block" href="'.$checkoutUrl.'"><i class="bi bi-unlock-fill" aria-hidden="true"></i> '.e(__('raffle.awaiting_owner_button')).'</a>'
+            : '<p class="rf-finish__note"><a href="'.$checkoutUrl.'">'.e(__('raffle.awaiting_owner_link')).'</a></p>';
+
+        return LegacyView::render('website/shared/awaiting_release', [
+            'site_notice' => GlobalNotice::site(),
+            'raffle' => $this->raffleSummary($raffle),
+            'text' => e(__($isOwner ? 'raffle.awaiting_owner_text' : 'raffle.awaiting_text')),
+            'action' => $action,
+            'viteAssets' => $this->viteTags(['resources/css/raffle.css']),
+        ]);
     }
 
     /** Página da rifa: layout próprio para smartphone ou o layout responsivo padrão (desktop/tablet). */

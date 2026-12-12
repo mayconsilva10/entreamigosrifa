@@ -208,25 +208,4 @@ class CheckoutController extends PanelController
             'redirect' => $paid ? url('/admin/sortition?status=mp_approved') : null,
         ]);
     }
-
-    /** Tela de pagamento da liberação na página pública (/share/{code} de rifa ainda não liberada). */
-    public static function paymentPage(string $side, Raffle $raffle, MercadoPago $mp, string $redirectPage): string
-    {
-        $pix = $mp->pixForRaffle($raffle);
-        $checkout = $mp->checkoutProForRaffle($raffle, $redirectPage, ['link_share' => $raffle->share_code]);
-
-        $notConfigured = $mp->configured() ? '' : '<div class="alert alert-warning">Mercado Pago não configurado: defina MP_ACCESS_TOKEN e MP_PUBLIC_KEY no .env.</div>';
-
-        return $notConfigured.LegacyView::render('website/payments/pending', [
-            'mp_checkout_pro' => LegacyView::render('website/payments/mercado_pago/checkout_pro', ['id_preference' => (string) $checkout['id_preference']]),
-            'mp_page_pix' => LegacyView::render('website/payments/mercado_pago/pix', [
-                'mpcodeQrCode' => $pix['qr_code'],
-                'mp_qr_image' => $pix['qr_code_base64'],
-            ]),
-            'mp_public_key' => (string) $checkout['public_key'],
-            'title_sortition' => e($raffle->title),
-            'qtd_numbers' => $raffle->total_numbers,
-            'total_pay' => Raffle::money($pix['amountTot']),
-        ]);
-    }
 }
