@@ -6,6 +6,7 @@ use App\Models\Customer;
 use App\Models\NumberPayment;
 use App\Models\Raffle;
 use App\Models\RaffleNumber;
+use App\Models\RaffleNumberEvent;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Tests\TestCase;
@@ -60,6 +61,8 @@ class ReleaseExpiredReservationsTest extends TestCase
             ->assertSuccessful();
 
         $this->assertSame([], $this->taken($raffle));
+        $this->assertSame(2, RaffleNumberEvent::query()->where('raffle_id', $raffle->id)->where('type', RaffleNumberEvent::EXPIRED)->count());
+        $this->assertSame([1], RaffleNumberEvent::query()->where('customer_id', $this->buyer->id)->value('numbers'));
     }
 
     public function test_keeps_reservations_within_the_deadline_and_paid_numbers(): void

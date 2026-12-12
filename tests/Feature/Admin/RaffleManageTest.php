@@ -5,6 +5,7 @@ namespace Tests\Feature\Admin;
 use App\Models\Customer;
 use App\Models\Raffle;
 use App\Models\RaffleNumber;
+use App\Models\RaffleNumberEvent;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
@@ -309,6 +310,24 @@ class RaffleManageTest extends TestCase
             ->assertSee('Ana Souza reservou 2 números (aguardando pagamento)')
             ->assertSee('20/11/2026 18:30')
             ->assertSee('Rifa criada');
+    }
+
+    public function test_history_lists_numbers_cancelled_by_the_owner(): void
+    {
+        $this->postJson_('/admin/sortition/'.$this->raffle->id.'/cancelNumbersCustomers', ['customers' => [$this->ana->id], 'numbers' => [2]])
+            ->assertOk();
+        $this->postJson_('/admin/sortition/'.$this->raffle->id.'/cancelNumbersCustomers', ['customers' => [$this->ana->id, $this->bruno->id]])
+            ->assertOk();
+
+        $this->assertSame(3, RaffleNumberEvent::query()->where('raffle_id', $this->raffle->id)->count());
+        $this->assertSame([10, 11], RaffleNumberEvent::query()->where('customer_id', $this->bruno->id)->value('numbers'));
+
+        $this->actingAs($this->owner, 'admin')
+            ->get($this->manageUrl('?tab=history'))
+            ->assertOk()
+            ->assertSee('Ana Souza teve 1 número cancelado pelo organizador (voltou a ficar livre)')
+            ->assertSee('teve 2 números cancelados pelo organizador (voltaram a ficar livres)')
+            ->assertSee('adm-timeline__item--cancelled', false);
     }
 
     public function test_large_raffle_payload_is_compact(): void

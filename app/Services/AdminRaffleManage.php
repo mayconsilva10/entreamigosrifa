@@ -128,7 +128,8 @@ final class AdminRaffleManage
     }
 
     /**
-     * Linha do tempo: reservas agrupadas por comprador/data (com o status atual), pagamentos da liberação e criação da rifa.
+     * Linha do tempo: reservas agrupadas por comprador/data (com o status atual), números que saíram de reservas
+     * (cancelados, vencidos, pagamento não concluído), pagamentos da liberação e criação da rifa.
      * O sistema não guarda quando o dono confirmou o pagamento: a data é a da reserva.
      *
      * @return list<array{at: Carbon|null, type: string, name?: string, count?: int, numbers?: list<int>, gateway?: string|null, status?: string|null}>
@@ -149,6 +150,17 @@ final class AdminRaffleManage
                     'numbers' => $group['numbers'],
                 ];
             }
+        }
+
+        $released = $raffle->numberEvents()->with('customer:id,name')->latest('id')->limit(self::HISTORY_LIMIT)->get();
+        foreach ($released as $event) {
+            $events[] = [
+                'at' => $event->created_at,
+                'type' => $event->type,
+                'name' => $event->customer?->name ?? (string) __('admin.manage.history.unknown_buyer'),
+                'count' => count($event->numbers),
+                'numbers' => $event->numbers,
+            ];
         }
 
         foreach ($raffle->transactions()->latest()->limit(self::HISTORY_LIMIT)->get() as $transaction) {

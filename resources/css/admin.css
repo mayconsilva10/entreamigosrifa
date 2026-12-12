@@ -3266,6 +3266,16 @@ button.adm-num-chip--more:hover {
     color: var(--st-pending);
 }
 
+.adm-timeline__item--cancelled .adm-timeline__icon {
+    background: var(--danger-bg);
+    color: var(--danger);
+}
+
+.adm-timeline__item--cancelled .adm-num-chip {
+    color: var(--ink-600);
+    text-decoration: line-through;
+}
+
 .adm-timeline__body {
     display: grid;
     gap: 6px;

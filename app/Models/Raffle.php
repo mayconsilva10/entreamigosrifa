@@ -225,6 +225,12 @@ class Raffle extends Model
         return $this->hasMany(RaffleNumber::class, 'raffle_id');
     }
 
+    /** Números que saíram de uma reserva (cancelados, vencidos, pagamento não concluído). */
+    public function numberEvents(): HasMany
+    {
+        return $this->hasMany(RaffleNumberEvent::class, 'raffle_id');
+    }
+
     /** Carrega paid_numbers_count e reserved_numbers_count numa única consulta (listas do painel). */
     public function scopeWithNumberCounts(Builder $query): Builder
     {

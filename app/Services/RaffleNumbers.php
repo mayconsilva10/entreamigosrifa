@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\NumberPayment;
 use App\Models\Raffle;
 use App\Models\RaffleNumber;
+use App\Models\RaffleNumberEvent;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Random\Randomizer;
@@ -149,13 +150,13 @@ final class RaffleNumbers
     }
 
     /**
-     * Reservado → livre para os números informados do comprador (pagamento automático terminou sem pagar).
-     * Pagos e reservas de outros compradores não mudam. Retorna os números liberados.
+     * Reservado → livre para os números informados do comprador (reserva vencida ou pagamento automático terminou sem pagar).
+     * Pagos e reservas de outros compradores não mudam. Os liberados vão para o histórico com o motivo $reason. Retorna os números liberados.
      *
      * @param  list<int>  $numbers
      * @return list<int>
      */
-    public function releaseReserved(Raffle $raffle, int $customerId, array $numbers): array
+    public function releaseReserved(Raffle $raffle, int $customerId, array $numbers, string $reason = RaffleNumberEvent::EXPIRED): array
     {
         $numbers = array_values(array_unique(array_map('intval', $numbers)));
         if ($numbers === []) {
@@ -170,6 +171,7 @@ final class RaffleNumbers
         $released = $query()->pluck('number')->map(fn ($number) => (int) $number)->sort()->values()->all();
         if ($released !== []) {
             $query()->whereIn('number', $released)->delete();
+            RaffleNumberEvent::record($raffle, $customerId, $reason, $released);
         }
 
         return $released;
@@ -258,12 +260,24 @@ final class RaffleNumbers
             return 0;
         }
 
-        return $raffle->takenNumbers()
+        $query = fn () => $raffle->takenNumbers()
             ->where('situation', Raffle::RESERVED)
             ->whereIn('customer_id', $customerIds)
             ->when($onlyNumbers !== [], fn ($query) => $query->whereIn('number', $onlyNumbers))
-            ->when($exceptNumbers !== [], fn ($query) => $query->whereNotIn('number', $exceptNumbers))
-            ->delete();
+            ->when($exceptNumbers !== [], fn ($query) => $query->whereNotIn('number', $exceptNumbers));
+
+        $byCustomer = $query()->get(['number', 'customer_id'])->groupBy('customer_id');
+        $cancelled = 0;
+        foreach ($byCustomer as $customerId => $rows) {
+            $numbers = $rows->pluck('number')->map(fn ($number) => (int) $number)->all();
+            $deleted = $query()->where('customer_id', $customerId)->whereIn('number', $numbers)->delete();
+            if ($deleted > 0) {
+                RaffleNumberEvent::record($raffle, (int) $customerId, RaffleNumberEvent::CANCELLED, $numbers);
+            }
+            $cancelled += $deleted;
+        }
+
+        return $cancelled;
     }
 
     /**

@@ -6,6 +6,7 @@ use App\Exceptions\GatewayUnavailableException;
 use App\Models\Customer;
 use App\Models\NumberPayment;
 use App\Models\Raffle;
+use App\Models\RaffleNumberEvent;
 use App\Services\Gateways\GatewayPayment;
 use App\Services\Gateways\GatewayPaymentStatus;
 use App\Services\Gateways\MercadoPagoGateway;
@@ -575,7 +576,7 @@ final class NumberPaymentSync
                             $this->numbersPaidByOtherPayments($locked),
                         );
                         $toRelease = array_values(array_diff(array_map('intval', $locked->numbers), $keep));
-                        $released = $this->raffleNumbers->releaseReserved($locked->raffle, $locked->customer_id, $toRelease);
+                        $released = $this->raffleNumbers->releaseReserved($locked->raffle, $locked->customer_id, $toRelease, RaffleNumberEvent::PAYMENT_FAILED);
 
                         if ($released !== []) {
                             $locked->forceFill(['released_at' => now()])->save();

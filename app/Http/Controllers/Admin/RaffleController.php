@@ -868,6 +868,7 @@ class RaffleController extends PanelController
         [$icon, $tone, $text, $badge] = match ($event['type']) {
             'paid' => ['bi-check-circle-fill', 'paid', trans_choice('admin.manage.history.paid', $event['count'], $count), AdminUi::badge('paid')],
             'reserved' => ['bi-hourglass-split', 'pending', trans_choice('admin.manage.history.reserved', $event['count'], $count), AdminUi::badge('pending')],
+            'cancelled', 'expired', 'payment_failed' => ['bi-x-circle', 'cancelled', trans_choice('admin.manage.history.'.$event['type'], $event['count'], $count), ''],
             'release' => ['bi-credit-card', $approved ? 'paid' : 'pending', __('admin.manage.history.release', ['gateway' => $event['gateway'] ?: '—']),
                 AdminUi::badge($approved ? 'paid' : 'pending', $approved ? null : (string) ($event['status'] ?: __('admin.status.pending')))],
             default => ['bi-flag', 'neutral', __('admin.manage.history.created'), ''],
