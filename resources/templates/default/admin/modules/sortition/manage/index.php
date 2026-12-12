@@ -1,8 +1,9 @@
 {{header}}
 {{flash}}
+{{release}}
 
 <div class="adm-manage" x-data="raffleManage" @keydown.escape.window="onEscape()">
-  <section class="adm-kpis adm-kpis--mini" aria-label="{{t:admin.manage.kpi.region}}">
+  <section class="adm-kpis adm-kpis--mini" aria-label="{{t:admin.manage.kpi.region}}"{{kpis_hidden}}>
     <article class="adm-kpi adm-kpi--mini">
       <div class="adm-kpi__head">
         <span class="adm-kpi__label">{{t:admin.manage.kpi.paid}}</span>

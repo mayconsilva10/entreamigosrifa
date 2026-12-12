@@ -3,9 +3,12 @@
 namespace Tests\Feature\Admin;
 
 use App\Models\Customer;
+use App\Models\PlatformSetting;
 use App\Models\Raffle;
 use App\Models\RaffleNumber;
 use App\Models\RaffleNumberEvent;
+use App\Services\ReleaseFee;
+use App\Support\Money;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
@@ -79,6 +82,34 @@ class RaffleManageTest extends TestCase
     private function postJson_(string $url, array $data, ?Customer $as = null)
     {
         return $this->actingAs($as ?? $this->owner, 'admin')->postJson($url, $data);
+    }
+
+    public function test_awaiting_raffle_shows_release_steps_and_hides_empty_counters(): void
+    {
+        $raffle = Raffle::factory()->awaitingPayment()
+            ->create(['customer_id' => $this->owner->id, 'total_numbers' => 100, 'number_price' => 5]);
+        $checkoutUrl = url('/admin/'.$raffle->id.'/checkout');
+
+        $html = $this->actingAs($this->owner, 'admin')->get('/admin/sortition/'.$raffle->id.'/listSortition')->assertOk()->getContent();
+
+        $this->assertStringContainsString('Sua rifa ainda não está no ar', $html);
+        $this->assertStringContainsString('R$ 500,00', $html);
+        $this->assertStringContainsString('Pagar '.Money::format(ReleaseFee::amount($raffle), PlatformSetting::FEE_CURRENCY), $html);
+        $this->assertStringContainsString('aria-label="Resumo da rifa" hidden', $html);
+        // Botão do cabeçalho + passo "Pagar a liberação"
+        $this->assertSame(2, substr_count($html, 'href="'.$checkoutUrl.'"'));
+    }
+
+    public function test_active_and_suspended_raffles_have_no_release_panel(): void
+    {
+        $suspended = Raffle::factory()->awaitingPayment()->create(['customer_id' => $this->owner->id, 'suspended_at' => now()]);
+
+        foreach ([$this->raffle, $suspended] as $raffle) {
+            $html = $this->actingAs($this->owner, 'admin')->get('/admin/sortition/'.$raffle->id.'/listSortition')->assertOk()->getContent();
+
+            $this->assertStringNotContainsString('adm-manage-release', $html);
+            $this->assertStringNotContainsString('/admin/'.$raffle->id.'/checkout', $html);
+        }
     }
 
     public function test_page_has_tabs_kpis_and_no_jquery(): void

@@ -235,9 +235,9 @@ class RaffleController extends PanelController
             : '';
 
         // Rifa aguardando liberação (e não suspensa): o botão principal leva direto ao pagamento
-        $payable = $raffle->status === Raffle::STATUS_AWAITING_PAYMENT && ! $raffle->isSuspended();
+        $payable = $this->isPayable($raffle);
         $manageUrl = url('/admin/sortition/'.$raffle->id.'/listSortition');
-        $releaseAmount = $payable ? Money::format(ReleaseFee::amount($raffle), PlatformSetting::FEE_CURRENCY) : '';
+        $releaseAmount = $payable ? $this->releaseAmountLabel($raffle) : '';
 
         $primaryAction = $payable
             ? '<a class="adm-btn adm-btn--primary adm-btn--sm adm-rl__manage adm-rl__pay" href="'.e(url('/admin/'.$raffle->id.'/checkout')).'"'
@@ -761,6 +761,9 @@ class RaffleController extends PanelController
         $content = LegacyView::render('admin/modules/sortition/manage/index', [
             'header' => $this->manageHeader($raffle, $shareUrl),
             'flash' => $this->suspendedNotice($raffle).$this->status($request),
+            'release' => $this->releasePanel($raffle),
+            // Antes de publicar os contadores estão todos em zero: o painel de liberação ocupa o lugar deles
+            'kpis_hidden' => $this->isPayable($raffle) ? ' hidden' : '',
             'paid' => AdminUi::integer($stats['paid']),
             'paid_amount' => e($raffle->formatMoney($stats['paid_amount'])),
             'reserved' => AdminUi::integer($stats['reserved']),
@@ -800,10 +803,69 @@ class RaffleController extends PanelController
                 .'<button type="button" class="adm-rl__link" x-data x-copy="$el.dataset.url" data-url="'.e($shareUrl).'" aria-label="'.$copy.'" title="'.$copy.'">'
                 .'<i class="bi bi-link-45deg" aria-hidden="true"></i><span class="adm-rl__url">'.e(preg_replace('#^https?://#', '', $shareUrl)).'</span>'
                 .'<i class="bi bi-files" aria-hidden="true"></i></button></div>',
-            'actions' => '<a class="adm-btn adm-btn--secondary" href="'.e($shareUrl).'" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>'
+            'actions' => ($this->isPayable($raffle)
+                ? '<a class="adm-btn adm-btn--primary" href="'.e(url('/admin/'.$raffle->id.'/checkout')).'"><i class="bi bi-credit-card" aria-hidden="true"></i>'
+                    .e(__('admin.manage.pay_release', ['amount' => $this->releaseAmountLabel($raffle)])).'</a>'
+                : '')
+                .'<a class="adm-btn adm-btn--secondary" href="'.e($shareUrl).'" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i>'
                 .e(__('admin.manage.public_page')).'</a>'
                 .'<a class="adm-btn adm-btn--secondary" href="'.e(url('/admin/sortition/'.$raffle->id.'/edit')).'"><i class="bi bi-pencil" aria-hidden="true"></i>'
                 .e(__('admin.raffles.menu.edit')).'</a>',
+        ]);
+    }
+
+    /** Rifa aguardando liberação que o dono pode pagar (suspensa não passa pelo checkout). */
+    private function isPayable(Raffle $raffle): bool
+    {
+        return $raffle->status === Raffle::STATUS_AWAITING_PAYMENT && ! $raffle->isSuspended();
+    }
+
+    /** Tarifa de liberação a pagar (já com o desconto do cupom), formatada. */
+    private function releaseAmountLabel(Raffle $raffle): string
+    {
+        return Money::format(ReleaseFee::amount($raffle), PlatformSetting::FEE_CURRENCY);
+    }
+
+    /** Gestão da rifa aguardando liberação: o que falta para publicar (criada → pagar → compartilhar) e quanto ela pode arrecadar. */
+    private function releasePanel(Raffle $raffle): string
+    {
+        if (! $this->isPayable($raffle)) {
+            return '';
+        }
+
+        $amount = $this->releaseAmountLabel($raffle);
+        $steps = [
+            [
+                'state' => 'is-done',
+                'marker' => '<i class="bi bi-check-lg"></i>',
+                'title' => e(__('admin.manage.release.step_created')),
+                'text' => e(__('admin.manage.release.step_created_text')),
+                'action' => '<a class="adm-btn adm-btn--ghost adm-btn--sm" href="'.e(url('/admin/sortition/'.$raffle->id.'/edit')).'">'
+                    .'<i class="bi bi-pencil" aria-hidden="true"></i>'.e(__('admin.manage.release.step_created_cta')).'</a>',
+            ],
+            [
+                'state' => 'is-next',
+                'marker' => '2',
+                'title' => e(__('admin.manage.release.step_pay')),
+                'text' => e(__('admin.manage.release.step_pay_text', ['amount' => $amount])),
+                'action' => '<a class="adm-btn adm-btn--primary adm-btn--sm" href="'.e(url('/admin/'.$raffle->id.'/checkout')).'">'
+                    .'<i class="bi bi-credit-card" aria-hidden="true"></i>'.e(__('admin.manage.pay_release', ['amount' => $amount])).'</a>',
+            ],
+            [
+                'state' => '',
+                'marker' => '3',
+                'title' => e(__('admin.manage.release.step_share')),
+                'text' => e(__('admin.manage.release.step_share_text')),
+                'action' => '',
+            ],
+        ];
+
+        return LegacyView::render('admin/modules/sortition/manage/release', [
+            'steps' => implode('', array_map(fn (array $step) => LegacyView::render('admin/modules/home/dashboard/onboarding_step', $step), $steps)),
+            'numbers' => AdminUi::integer((int) $raffle->total_numbers),
+            'price' => e($raffle->formatMoney((float) $raffle->number_price)),
+            'potential' => e($raffle->formatMoney((int) $raffle->total_numbers * (float) $raffle->number_price)),
+            'fee' => e($amount),
         ]);
     }
 
