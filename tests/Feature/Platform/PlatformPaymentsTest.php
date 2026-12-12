@@ -31,7 +31,7 @@ class PlatformPaymentsTest extends TestCase
         $this->withoutVite();
         Http::preventStrayRequests();
 
-        $this->owner = Customer::factory()->create(['name' => 'Maria Souza', 'email' => 'maria@gmail.com', 'mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create(['name' => 'Maria Souza', 'email' => 'maria@gmail.com']);
         $this->buyer = Customer::factory()->create(['name' => 'Ana Compradora', 'email' => 'ana.compradora@exemplo.com']);
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7], Raffle::RESERVED, $this->buyer->id)
@@ -57,7 +57,7 @@ class PlatformPaymentsTest extends TestCase
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '555',
+            'gateway_payment_id' => '555',
         ]);
     }
 
@@ -133,10 +133,10 @@ class PlatformPaymentsTest extends TestCase
 
     public function test_attention_queue_lists_open_issues_oldest_first_with_the_admin_explanation(): void
     {
-        $newer = $this->payment(['mp_payment_id' => '801', 'status' => NumberPayment::STATUS_APPROVED, 'issue' => NumberPayment::ISSUE_DUPLICATE, 'issue_numbers' => [3, 7], 'created_at' => now()->subDay()]);
-        $older = $this->payment(['mp_payment_id' => '802', 'status' => NumberPayment::STATUS_APPROVED, 'issue' => NumberPayment::ISSUE_RAFFLE_CLOSED, 'issue_numbers' => [3], 'created_at' => now()->subDays(5)]);
-        $resolved = $this->payment(['mp_payment_id' => '803', 'issue' => NumberPayment::ISSUE_CHARGEBACK, 'issue_resolved_at' => now()]);
-        $fine = $this->payment(['mp_payment_id' => '804']);
+        $newer = $this->payment(['gateway_payment_id' => '801', 'status' => NumberPayment::STATUS_APPROVED, 'issue' => NumberPayment::ISSUE_DUPLICATE, 'issue_numbers' => [3, 7], 'created_at' => now()->subDay()]);
+        $older = $this->payment(['gateway_payment_id' => '802', 'status' => NumberPayment::STATUS_APPROVED, 'issue' => NumberPayment::ISSUE_RAFFLE_CLOSED, 'issue_numbers' => [3], 'created_at' => now()->subDays(5)]);
+        $resolved = $this->payment(['gateway_payment_id' => '803', 'issue' => NumberPayment::ISSUE_CHARGEBACK, 'issue_resolved_at' => now()]);
+        $fine = $this->payment(['gateway_payment_id' => '804']);
 
         $response = $this->asRole()->get(route('platform.payments.index', ['issue' => 'open']))->assertOk();
 
@@ -150,8 +150,8 @@ class PlatformPaymentsTest extends TestCase
 
     public function test_stale_review_alias_shows_only_old_checkout_pro_under_review(): void
     {
-        $stale = $this->payment(['mp_payment_id' => '901', 'method' => NumberPayment::METHOD_CHECKOUT_PRO, 'mp_status' => 'in_process', 'created_at' => now()->subDays(10)]);
-        $recent = $this->payment(['mp_payment_id' => '902', 'method' => NumberPayment::METHOD_CHECKOUT_PRO, 'mp_status' => 'in_process', 'created_at' => now()->subDay()]);
+        $stale = $this->payment(['gateway_payment_id' => '901', 'method' => NumberPayment::METHOD_CHECKOUT_PRO, 'gateway_status' => 'in_process', 'created_at' => now()->subDays(10)]);
+        $recent = $this->payment(['gateway_payment_id' => '902', 'method' => NumberPayment::METHOD_CHECKOUT_PRO, 'gateway_status' => 'in_process', 'created_at' => now()->subDay()]);
 
         $this->asRole()
             ->get(route('platform.payments.index', ['review' => 'stale', 'days' => 7]))

@@ -10,7 +10,6 @@ use App\Services\Gateways\GatewayConnection;
 use App\Services\Gateways\MercadoPagoGateway;
 use App\Services\Gateways\PaymentGateway;
 use App\Services\Gateways\PaymentGateways;
-use App\Services\MercadoPago;
 use App\Services\MercadoPagoOAuth;
 use App\Support\AdminUi;
 use App\Support\LegacyView;
@@ -258,7 +257,7 @@ class CustomerController extends PanelController
             'tone' => 'danger',
             'role' => 'alert',
             'icon' => 'bi-exclamation-triangle-fill',
-            'message' => e(__('admin.settings.mp.token_error', ['date' => $customer->mp_token_error_at->translatedFormat(__('common.date_format'))])),
+            'message' => e(__('admin.settings.mp.token_error', ['date' => $customer->mercadoPagoTokenErrorAt()->translatedFormat(__('common.date_format'))])),
         ]);
     }
 
@@ -269,13 +268,13 @@ class CustomerController extends PanelController
      */
     private function mercadoPagoCard(Customer $customer, MercadoPagoOAuth $oauth): string
     {
-        $manualToken = $customer->settingsArray()['payments']['mercado_pago']['access_token'];
+        $manualToken = $customer->mercadoPagoManualToken();
         $viaOAuth = $customer->hasMercadoPagoConnected();
         $connected = $viaOAuth || $manualToken !== '';
 
         $connect = $this->mercadoPagoTokenWarning($customer);
         if ($connected) {
-            $account = (string) $customer->mp_user_id;
+            $account = (string) $customer->mercadoPagoAccountId();
             $text = $viaOAuth
                 ? __('admin.settings.mp.connected_text', ['account' => $account])
                 : ($account !== '' ? __('admin.settings.mp.token_connected_text', ['account' => $account]) : __('admin.settings.mp.token_connected_plain'));
@@ -420,25 +419,19 @@ class CustomerController extends PanelController
         $customer = $this->customer();
         $settings = $customer->settingsArray();
 
-        if ($request->has('public_key')) {
-            $settings['payments']['mercado_pago']['public_key'] = trim((string) $request->input('public_key', ''));
-        }
-
-        /** O token do Mercado Pago tem formulário próprio (MercadoPagoConnectController::storeToken); aqui só por compatibilidade. */
+        /**
+         * O token do Mercado Pago tem formulário próprio (MercadoPagoConnectController::storeToken); aqui só por
+         * compatibilidade. O hash do token salvo devolvido pela tela mantém o token; token novo é conferido no gateway.
+         */
         $tokenRejected = false;
         $postedToken = trim((string) $request->input('access_token', ''));
-        if ($request->has('access_token') && $postedToken !== hash('sha256', $settings['payments']['mercado_pago']['access_token'])) {
-            // Token manual novo: a conta dona dele vem do Mercado Pago (confere o recebedor e reconhece os pendentes da mesma conta)
-            $accountId = $postedToken === '' ? null : MercadoPago::forToken($postedToken)->currentUserId();
-            $tokenRejected = $postedToken !== '' && $accountId === null;
-
-            if (! $tokenRejected) {
-                $settings['payments']['mercado_pago']['access_token'] = $postedToken;
-                // O aviso de token recusado e a conta só valem para o OAuth quando ele está conectado
-                if (! $customer->hasMercadoPagoConnected()) {
-                    $customer->mp_token_error_at = null;
-                    $customer->mp_user_id = $accountId;
-                }
+        $currentToken = $customer->mercadoPagoManualToken();
+        if ($request->has('access_token') && $postedToken !== hash('sha256', $currentToken)) {
+            $gateway = new MercadoPagoGateway($customer);
+            if ($postedToken === '') {
+                $gateway->forgetManualToken();
+            } else {
+                $tokenRejected = strlen($postedToken) > 500 || ! $gateway->connectWithApiKey($postedToken);
             }
         }
 
@@ -540,7 +533,7 @@ class CustomerController extends PanelController
             'raffle' => $raffle
                 ? '<a href="'.e(url('/admin/sortition/'.$raffle->id.'/listSortition')).'">'.e($raffle->title).'</a>'
                 : e(__('admin.history.removed')),
-            'gateway' => e($transaction->gateway === 'MP' ? 'Mercado Pago' : (string) ($transaction->gateway ?: '—')),
+            'gateway' => e($transaction->gatewayLabel()),
             'reference' => e((string) $transaction->gateway_reference),
             'amount' => e(Money::format(AdminPaymentHistory::amount($transaction), 'BRL')),
             'badge' => AdminUi::badge($tone, __('admin.history.status.'.$group)),

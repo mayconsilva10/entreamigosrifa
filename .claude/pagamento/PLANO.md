@@ -8,10 +8,17 @@
 ## Contexto fixo (não reexplorar)
 
 - Modelo `App\Models\NumberPayment` (tabela `number_payments`): raffle_id, customer_id (comprador), method `pix|checkout_pro`,
-  status `pending|approved|rejected|expired`, amount, numbers (json), mp_payment_id (unique), qr_code, qr_code_base64,
-  expires_at, paid_at, checked_at. `externalReference()` = `np:{id}`, `idFromReference()`, `isReusableFor()`. Factory com `approved()`.
-- `App\Models\Customer`: mp_user_id, mp_access_token/mp_refresh_token (cast `encrypted`), mp_public_key, mp_token_expires_at;
-  `hasMercadoPagoConnected()`, `mercadoPagoToken()` (OAuth ou token manual de `settings`), `disconnectMercadoPago()`.
+  status `pending|approved|rejected|expired|superseded|refunded`, amount, numbers (json), gateway (`mercadopago`|`asaas`…),
+  gateway_account_id, gateway_payment_id (único por gateway), gateway_status (cru, só exibição; `gatewayStatus()` dá o status comum),
+  gateway_status_detail, gateway_reference_id (preferência/link), gateway_collector_id, gateway_duplicate_payment_ids, qr_code,
+  qr_code_base64, expires_at, paid_at, checked_at. `externalReference()` = `np:{id}`, `idFromReference()`, `isReusableFor()`.
+  As colunas mp_* foram removidas (etapa 6 de `.claude/gateways/`).
+- Contas dos donos nos gateways: `App\Models\GatewayAccount` (gateway_accounts: credentials `encrypted:array`, external_account_id,
+  public_key, token_expires_at, token_error_at, is_active). Mercado Pago: `GatewayAccount::saveMercadoPago(owner, credentials, attributes)`
+  (access_token/refresh_token do OAuth, manual_access_token colado); `Customer::mercadoPagoAccount()`, `hasMercadoPagoConnected()`,
+  `mercadoPagoToken()` (OAuth ou manual), `mercadoPagoManualToken()`, `mercadoPagoAccountId()`, `hasMercadoPagoTokenError()`,
+  `disconnectMercadoPago()`. Factory: `Customer::factory()->withMercadoPago([...credenciais], [...atributos])`.
+- Gateways: contrato `App\Services\Gateways\PaymentGateway` (MercadoPagoGateway, AsaasGateway), registro `PaymentGateways`.
 - `App\Services\MercadoPago`: `forToken()`, `ownerToken()`, `pixForNumbers()`, `checkoutProForNumbers()`, `getPayment()`,
   `findPaymentByReference()`, `ownerNotificationUrl()` (só https), `post()` (X-Idempotency-Key aleatório) / `get()` (engolem erro, retornam array).
 - `App\Services\NumberPaymentSync`: `handleNotification(owner, mpId)`, `sync(payment, ?hint)`, `syncIfStale()` (15 s), `apply()`

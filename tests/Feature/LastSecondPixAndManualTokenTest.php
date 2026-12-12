@@ -14,7 +14,7 @@ use Tests\TestCase;
 
 /**
  * Pix pago no último segundo (a reserva só é liberada depois da tolerância e do cancelamento confirmado no Mercado Pago),
- * conta do token manual gravada em mp_user_id, busca por referência paginada e estorno da tentativa principal com outra
+ * conta do token manual gravada na conta mercadopago, busca por referência paginada e estorno da tentativa principal com outra
  * aprovada no mesmo link.
  */
 class LastSecondPixAndManualTokenTest extends TestCase
@@ -33,7 +33,7 @@ class LastSecondPixAndManualTokenTest extends TestCase
         Http::preventStrayRequests();
         config(['rifa.pix_release_grace_minutes' => 10]);
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
         $this->buyer = Customer::factory()->create();
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7], Raffle::RESERVED, $this->buyer->id)
@@ -47,8 +47,8 @@ class LastSecondPixAndManualTokenTest extends TestCase
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '555',
-            'mp_status' => 'pending',
+            'gateway_payment_id' => '555',
+            'gateway_status' => 'pending',
             'expires_at' => now()->subMinutes(15),
         ]);
     }
@@ -77,11 +77,13 @@ class LastSecondPixAndManualTokenTest extends TestCase
         return $this->raffle->takenNumbers()->where('number', $number)->value('situation');
     }
 
-    private function manualOwner(string $token = 'APP_USR-MANUAL', array $attributes = []): Customer
+    /**
+     * @param  array{access_token?: string}  $credentials
+     * @param  array{external_account_id?: string}  $attributes
+     */
+    private function manualOwner(string $token = 'APP_USR-MANUAL', array $attributes = [], array $credentials = []): Customer
     {
-        return Customer::factory()->create($attributes + [
-            'settings' => json_encode(['payments' => ['mercado_pago' => ['access_token' => $token]]]),
-        ]);
+        return Customer::factory()->withMercadoPago(['manual_access_token' => $token] + $credentials, $attributes)->create();
     }
 
     private function assertNoCancelSent(): void
@@ -100,7 +102,7 @@ class LastSecondPixAndManualTokenTest extends TestCase
 
         Http::assertSent(fn (HttpRequest $request) => $request->method() === 'PUT' && $request['status'] === 'cancelled');
         $this->assertSame(NumberPayment::STATUS_EXPIRED, $synced->status);
-        $this->assertSame('cancelled', $synced->mp_status);
+        $this->assertSame('cancelled', $synced->gateway_status);
         $this->assertNotNull($synced->released_at);
         $this->assertNull($this->situation(3));
         $this->assertNull($this->situation(7));
@@ -128,7 +130,7 @@ class LastSecondPixAndManualTokenTest extends TestCase
 
         $synced = $this->sync($payment);
 
-        $this->assertSame('pending', $synced->mp_status);
+        $this->assertSame('pending', $synced->gateway_status);
         $this->assertNull($synced->released_at);
         $this->assertSame(Raffle::RESERVED, $this->situation(3));
         $this->assertSame(Raffle::RESERVED, $this->situation(7));
@@ -184,7 +186,7 @@ class LastSecondPixAndManualTokenTest extends TestCase
     {
         $owner = $this->manualOwner('');
         $raffle = Raffle::factory()->create(['customer_id' => $owner->id]);
-        $pending = NumberPayment::factory()->pending()->create(['raffle_id' => $raffle->id, 'mp_collector_id' => '456']);
+        $pending = NumberPayment::factory()->pending()->create(['raffle_id' => $raffle->id, 'gateway_collector_id' => '456']);
         Http::fake(['api.mercadopago.com/users/me' => Http::response(['id' => 456, 'nickname' => 'DONO'])]);
 
         $this->actingAs($owner, 'admin')
@@ -194,7 +196,7 @@ class LastSecondPixAndManualTokenTest extends TestCase
         $owner->refresh();
         Http::assertSent(fn (HttpRequest $request) => str_contains($request->url(), '/users/me')
             && $request->hasHeader('Authorization', 'Bearer APP_USR-MANUAL'));
-        $this->assertSame('456', $owner->mp_user_id);
+        $this->assertSame('456', $owner->mercadoPagoAccountId());
         $this->assertSame('APP_USR-MANUAL', $owner->mercadoPagoToken());
         $this->assertFalse($pending->fresh()->isFromOtherAccount(app(AdminRafflePayments::class)->ownerAccounts($raffle->fresh())));
         $this->assertTrue($pending->fresh()->isFromOtherAccount(['mercadopago' => '999']));
@@ -202,7 +204,7 @@ class LastSecondPixAndManualTokenTest extends TestCase
 
     public function test_invalid_manual_token_is_refused_with_a_message(): void
     {
-        $owner = $this->manualOwner('APP_USR-OLD', ['mp_user_id' => '456']);
+        $owner = $this->manualOwner('APP_USR-OLD', ['external_account_id' => '456']);
         Http::fake(['api.mercadopago.com/users/me' => Http::response(['message' => 'invalid access token'], 401)]);
 
         $this->actingAs($owner, 'admin')
@@ -211,7 +213,7 @@ class LastSecondPixAndManualTokenTest extends TestCase
 
         $owner->refresh();
         $this->assertSame('APP_USR-OLD', $owner->mercadoPagoToken());
-        $this->assertSame('456', $owner->mp_user_id);
+        $this->assertSame('456', $owner->mercadoPagoAccountId());
         $this->assertSame('dono@example.com', $owner->settingsArray()['payments']['pix']['pix_key']);
 
         $this->actingAs($owner, 'admin')
@@ -223,7 +225,7 @@ class LastSecondPixAndManualTokenTest extends TestCase
 
     public function test_disconnecting_oauth_keeps_the_account_of_the_manual_token(): void
     {
-        $owner = $this->manualOwner('APP_USR-MANUAL', ['mp_access_token' => 'OAUTH', 'mp_user_id' => '456']);
+        $owner = $this->manualOwner('APP_USR-MANUAL', ['external_account_id' => '456'], ['access_token' => 'OAUTH']);
         Http::fake(['api.mercadopago.com/users/me' => Http::response(['id' => 456])]);
 
         $this->actingAs($owner, 'admin')
@@ -232,7 +234,7 @@ class LastSecondPixAndManualTokenTest extends TestCase
 
         $owner->refresh();
         $this->assertFalse($owner->hasMercadoPagoConnected());
-        $this->assertSame('456', $owner->mp_user_id);
+        $this->assertSame('456', $owner->mercadoPagoAccountId());
     }
 
     public function test_refresh_command_fills_the_missing_account_of_manual_tokens(): void
@@ -245,8 +247,8 @@ class LastSecondPixAndManualTokenTest extends TestCase
 
         $this->artisan('mercadopago:refresh-tokens')->assertSuccessful();
 
-        $this->assertSame('789', $manual->fresh()->mp_user_id);
-        $this->assertNull($failing->fresh()->mp_user_id);
+        $this->assertSame('789', $manual->fresh()->mercadoPagoAccountId());
+        $this->assertNull($failing->fresh()->mercadoPagoAccountId());
     }
 
     public function test_reference_search_reads_the_next_pages_and_finds_the_approved_attempt(): void
@@ -257,9 +259,9 @@ class LastSecondPixAndManualTokenTest extends TestCase
             'method' => NumberPayment::METHOD_CHECKOUT_PRO,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => null,
-            'mp_preference_id' => null,
-            'mp_status' => null,
+            'gateway_payment_id' => null,
+            'gateway_reference_id' => null,
+            'gateway_status' => null,
             'qr_code' => null,
             'checkout_url' => 'https://mp.test/checkout',
             'expires_at' => now()->addHours(2),
@@ -273,7 +275,7 @@ class LastSecondPixAndManualTokenTest extends TestCase
 
         Http::assertSent(fn (HttpRequest $request) => str_contains($request->url(), 'offset=50'));
         $this->assertSame(NumberPayment::STATUS_APPROVED, $synced->status);
-        $this->assertSame('999', $synced->mp_payment_id);
+        $this->assertSame('999', $synced->gateway_payment_id);
         $this->assertSame(Raffle::UNAVAILABLE, $this->situation(3));
     }
 
@@ -285,9 +287,9 @@ class LastSecondPixAndManualTokenTest extends TestCase
             'method' => NumberPayment::METHOD_CHECKOUT_PRO,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => null,
-            'mp_preference_id' => null,
-            'mp_status' => null,
+            'gateway_payment_id' => null,
+            'gateway_reference_id' => null,
+            'gateway_status' => null,
             'qr_code' => null,
             'checkout_url' => 'https://mp.test/checkout',
             'expires_at' => now()->subHours(2),
@@ -316,10 +318,10 @@ class LastSecondPixAndManualTokenTest extends TestCase
             'status' => NumberPayment::STATUS_APPROVED,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '701',
-            'mp_preference_id' => 'pref-1',
-            'mp_status' => 'approved',
-            'duplicate_mp_payment_ids' => ['702'],
+            'gateway_payment_id' => '701',
+            'gateway_reference_id' => 'pref-1',
+            'gateway_status' => 'approved',
+            'gateway_duplicate_payment_ids' => ['702'],
             'issue' => NumberPayment::ISSUE_DUPLICATE,
             'issue_numbers' => [3, 7],
             'qr_code' => null,
@@ -336,8 +338,8 @@ class LastSecondPixAndManualTokenTest extends TestCase
         $synced = $this->sync($payment);
 
         $this->assertSame(NumberPayment::STATUS_APPROVED, $synced->status);
-        $this->assertSame('702', $synced->mp_payment_id);
-        $this->assertNull($synced->duplicate_mp_payment_ids);
+        $this->assertSame('702', $synced->gateway_payment_id);
+        $this->assertNull($synced->gateway_duplicate_payment_ids);
         $this->assertNull($synced->refunded_at);
         $this->assertSame(NumberPayment::ISSUE_REFUND_REPLACED, $synced->issue);
         $this->assertTrue($synced->hasOpenIssue());
@@ -352,7 +354,7 @@ class LastSecondPixAndManualTokenTest extends TestCase
 
         // Reconsulta: nada muda (idempotente)
         $again = $this->sync($synced);
-        $this->assertSame('702', $again->mp_payment_id);
+        $this->assertSame('702', $again->gateway_payment_id);
         $this->assertSame(NumberPayment::STATUS_APPROVED, $again->status);
         $this->assertSame(NumberPayment::ISSUE_REFUND_REPLACED, $again->issue);
         $this->assertSame(2, $raffle->takenNumbers()->where('customer_id', $this->buyer->id)->where('situation', Raffle::UNAVAILABLE)->count());

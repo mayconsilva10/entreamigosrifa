@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Raffle;
+use App\Services\ReleaseFee;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
@@ -28,6 +29,8 @@ class PlatformPaymentReturnTest extends TestCase
             'id' => 900,
             'status' => 'approved',
             'external_reference' => (string) $raffle->id,
+            'transaction_amount' => ReleaseFee::amount($raffle),
+            'currency_id' => 'BRL',
         ])]);
     }
 

@@ -4,6 +4,7 @@ namespace App\Services\Platform;
 
 use App\Models\Raffle;
 use App\Models\Transaction;
+use App\Services\Gateways\GatewayPaymentStatus;
 use App\Services\PlatformAudit;
 use App\Services\RaffleNumbers;
 use App\Support\Media;
@@ -66,6 +67,7 @@ class PlatformRaffleActions
                 'raffle_id' => $raffle->id,
                 'gateway' => self::GATEWAY_MANUAL,
                 'status' => 'approved',
+                'gateway_status' => GatewayPaymentStatus::Approved->value,
                 'gateway_reference' => 'manual-'.$raffle->id.'-'.now()->format('YmdHis'),
                 'payload' => json_encode([
                     'manual' => true,

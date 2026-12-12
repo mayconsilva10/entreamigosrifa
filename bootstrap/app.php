@@ -38,6 +38,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->validateCsrfTokens(except: [
             'admin/payments/notificationMp',
             'webhooks/*/owner/*',
+            'webhooks/*/platform',
             'admin/login-google',
             'api/v1/auth',
         ]);

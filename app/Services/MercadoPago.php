@@ -3,10 +3,9 @@
 namespace App\Services;
 
 use App\Models\Customer;
+use App\Models\GatewayAccount;
 use App\Models\NumberPayment;
-use App\Models\PlatformSetting;
 use App\Models\Raffle;
-use App\Models\Transaction;
 use App\Services\Gateways\PaymentGateways;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
@@ -33,10 +32,11 @@ class MercadoPago
     /** Status HTTP da última chamada (0 = sem resposta: timeout, erro de rede ou sem token). */
     private ?int $lastStatus = null;
 
-    public function __construct(private ?string $accessToken = null)
-    {
-        $this->accessToken ??= config('services.mercadopago.access_token');
-    }
+    /**
+     * Cliente com o token informado (do dono ou da plataforma, escolhido por quem chama). Sem token nenhuma chamada sai:
+     * não há reserva implícita no .env, para uma cobrança do dono nunca cair na conta da plataforma.
+     */
+    public function __construct(private ?string $accessToken = null) {}
 
     /** Status HTTP da última chamada à API (0 = sem resposta; null = nenhuma chamada). */
     public function lastStatus(): ?int
@@ -56,7 +56,7 @@ class MercadoPago
         return $this->lastStatus === 404;
     }
 
-    /** Instância usando o token do dono da rifa (pagamento dos colaboradores). */
+    /** Instância com o token informado (do dono, nos pagamentos dos colaboradores, ou da conta da plataforma). */
     public static function forToken(?string $accessToken): self
     {
         return new self($accessToken);
@@ -65,106 +65,6 @@ class MercadoPago
     public function configured(): bool
     {
         return ! empty($this->accessToken);
-    }
-
-    /** Valor que o dono paga à plataforma para liberar a rifa: tarifa menos o desconto do cupom aplicado. */
-    public static function releaseAmount(Raffle $raffle): float
-    {
-        $fee = self::releaseFeeBeforeDiscount($raffle);
-
-        return round(max(0, $fee - self::releaseDiscount($raffle, $fee)), 2);
-    }
-
-    /** Tarifa de liberação sem cupom (com mínimo e teto, ver PlatformSetting::releaseFee()). */
-    public static function releaseFeeBeforeDiscount(Raffle $raffle): float
-    {
-        return PlatformSetting::releaseFee((int) $raffle->total_numbers, (float) $raffle->number_price, $raffle->currency);
-    }
-
-    /** Desconto do cupom aplicado na rifa (0 sem cupom ou com cupom desativado/vencido). */
-    public static function releaseDiscount(Raffle $raffle, ?float $fee = null): float
-    {
-        return $raffle->usableCoupon()?->discountFor($fee ?? self::releaseFeeBeforeDiscount($raffle)) ?? 0.0;
-    }
-
-    /**
-     * Cria um pagamento PIX para liberar a rifa.
-     *
-     * @return array{qr_code: string, qr_code_base64: string, amountTot: float, expires_at: ?string}
-     */
-    public function pixForRaffle(Raffle $raffle): array
-    {
-        $amount = self::releaseAmount($raffle);
-        $result = ['qr_code' => '', 'qr_code_base64' => '', 'amountTot' => $amount, 'expires_at' => null];
-
-        if (! $this->configured()) {
-            return $result;
-        }
-
-        $customer = $raffle->customer;
-        $names = explode(' ', trim((string) $customer?->name));
-
-        $body = [
-            'transaction_amount' => $amount,
-            'description' => 'RIFA',
-            'external_reference' => (string) $raffle->id,
-            'payment_method_id' => 'pix',
-            'binary_mode' => true,
-            'payer' => [
-                'email' => $customer?->email ?: 'sem-email@entreamigosrifa.com.br',
-                'first_name' => $names[0] ?? '',
-                'last_name' => end($names) ?: '',
-            ],
-        ];
-
-        if ($url = self::notificationUrl()) {
-            $body['notification_url'] = $url;
-        }
-
-        $data = $this->post('/v1/payments', $body);
-
-        $result['qr_code'] = (string) data_get($data, 'point_of_interaction.transaction_data.qr_code', '');
-        $result['qr_code_base64'] = (string) data_get($data, 'point_of_interaction.transaction_data.qr_code_base64', '');
-        $result['expires_at'] = data_get($data, 'date_of_expiration') ?: null;
-
-        return $result;
-    }
-
-    /**
-     * Checkout Pro para liberar a rifa (pago pelo dono à plataforma).
-     *
-     * @return array{public_key: ?string, id_preference: ?string, link: ?string}
-     */
-    public function checkoutProForRaffle(Raffle $raffle, string $redirectPage, array $params = []): array
-    {
-        $query = 'redirectPage='.$redirectPage.(isset($params['link_share']) ? '&link_share='.$params['link_share'] : '');
-        $back = url('/admin/payments/notificationMp').'?'.$query;
-
-        // Um item com o total: o mínimo e o teto fazem o valor deixar de ser números × tarifa.
-        $body = [
-            'items' => [[
-                'title' => $raffle->title,
-                'quantity' => 1,
-                'unit_price' => self::releaseAmount($raffle),
-                'currency_id' => PlatformSetting::FEE_CURRENCY,
-            ]],
-            'back_urls' => [
-                'success' => $back.'&status=mp_success',
-                'failure' => $back.'&status=mp_failure',
-                'pending' => $back.'&status=mp_pending',
-            ],
-            'external_reference' => (string) $raffle->id,
-            'binary_mode' => true,
-            'statement_descriptor' => 'ENTRE AMIGOS RIFA',
-        ];
-
-        $data = $this->createPreference($body, $redirectPage);
-
-        return [
-            'public_key' => config('services.mercadopago.public_key'),
-            'id_preference' => data_get($data, 'id'),
-            'link' => data_get($data, 'init_point'),
-        ];
     }
 
     /**
@@ -400,12 +300,12 @@ class MercadoPago
     }
 
     /**
-     * Token manual (sem OAuth): grava em mp_user_id a conta dona do token, para conferir o recebedor e reconhecer os
+     * Token manual (sem OAuth): grava na conta mercadopago do dono (external_account_id) a conta dona do token, para conferir o recebedor e reconhecer os
      * pendentes da mesma conta. Retorna se a conta ficou conhecida (false: sem token manual ou a consulta falhou).
      */
     public static function rememberManualAccount(Customer $owner): bool
     {
-        $token = $owner->settingsArray()['payments']['mercado_pago']['access_token'];
+        $token = $owner->mercadoPagoManualToken();
 
         if ($owner->hasMercadoPagoConnected() || $token === '') {
             return false;
@@ -416,7 +316,7 @@ class MercadoPago
             return false;
         }
 
-        $owner->forceFill(['mp_user_id' => $userId])->save();
+        GatewayAccount::saveMercadoPago($owner, [], ['external_account_id' => $userId]);
 
         return true;
     }
@@ -449,67 +349,44 @@ class MercadoPago
         return str_starts_with($url, 'https://') ? $url : null;
     }
 
+    /**
+     * Cria um pagamento (POST /v1/payments) com o corpo já montado; null quando a API falhou.
+     * $idempotencyKey fixo devolve o mesmo pagamento num reenvio; sem ele, uma chave aleatória.
+     *
+     * @param  array<string, mixed>  $body
+     * @return array<string, mixed>|null
+     */
+    public function createPayment(array $body, ?string $idempotencyKey = null): ?array
+    {
+        return $this->post('/v1/payments', $body, $idempotencyKey);
+    }
+
+    /**
+     * Cria uma preferência do Checkout Pro (POST /checkout/preferences) com o corpo já montado; null quando a API falhou.
+     *
+     * @param  array<string, mixed>  $body
+     * @return array<string, mixed>|null
+     */
+    public function createCheckoutPreference(array $body, ?string $idempotencyKey = null): ?array
+    {
+        return $this->post('/checkout/preferences', $body, $idempotencyKey);
+    }
+
+    /**
+     * Estorno total do pagamento (POST /v1/payments/{id}/refunds); null quando a API recusou ou falhou.
+     * A chave fixa por pagamento evita um segundo estorno num reenvio.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function refundPayment(string $paymentId): ?array
+    {
+        return $this->post('/v1/payments/'.rawurlencode($paymentId).'/refunds', [], 'refund-'.$paymentId);
+    }
+
     /** Pagamento na API; null quando a API falhou (erro HTTP, timeout ou sem token). */
     public function getPayment(string|int $paymentId): ?array
     {
         return $this->get('/v1/payments/'.$paymentId);
-    }
-
-    /**
-     * Procura um pagamento aprovado para a rifa; se existir, registra a transação e libera a rifa.
-     */
-    public function syncApprovedPayment(Raffle $raffle): bool
-    {
-        $data = $this->get('/v1/payments/search', [
-            'status' => 'approved',
-            'sort' => 'date_created',
-            'criteria' => 'asc',
-            'external_reference' => $raffle->id,
-        ]);
-
-        $payment = data_get($data, 'results.0');
-        if (! $payment || data_get($payment, 'status') !== 'approved') {
-            return false;
-        }
-
-        self::approveRaffle($raffle, (string) $payment['id'], $payment['transaction_details'] ?? []);
-
-        return true;
-    }
-
-    /** Registra a transação aprovada e muda a rifa para "em andamento". */
-    public static function approveRaffle(Raffle $raffle, string $paymentId, array $data): void
-    {
-        Transaction::query()->firstOrCreate(
-            ['raffle_id' => $raffle->id, 'gateway_reference' => $paymentId],
-            ['gateway' => 'MP', 'status' => 'approved', 'payload' => json_encode($data)]
-        );
-
-        $raffle->update(['status' => Raffle::STATUS_ACTIVE]);
-    }
-
-    /** O Mercado Pago só aceita notification_url pública (https). */
-    public static function notificationUrl(string $query = ''): ?string
-    {
-        $url = url('/admin/payments/notificationMp').($query ? '?'.$query : '');
-
-        return str_starts_with($url, 'https://') ? $url : null;
-    }
-
-    private function createPreference(array $body, string $redirectPage): ?array
-    {
-        $body['auto_return'] = 'approved';
-
-        // auto_return exige back_url de sucesso pública; localmente (http) é removido
-        if (! str_starts_with((string) $body['back_urls']['success'], 'https://')) {
-            unset($body['auto_return']);
-        }
-
-        if ($url = self::notificationUrl('redirectPage='.$redirectPage)) {
-            $body['notification_url'] = $url;
-        }
-
-        return $this->post('/checkout/preferences', $body);
     }
 
     private function client(): PendingRequest

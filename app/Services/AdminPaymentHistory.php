@@ -37,7 +37,7 @@ final class AdminPaymentHistory
             return (float) $amount;
         }
 
-        return $transaction->raffle ? MercadoPago::releaseAmount($transaction->raffle) : 0.0;
+        return $transaction->raffle ? ReleaseFee::amount($transaction->raffle) : 0.0;
     }
 
     /**

@@ -27,7 +27,7 @@ class PlatformRaffleActionsTest extends TestCase
     {
         parent::setUp();
         $this->withoutVite();
-        $this->owner = Customer::factory()->create(['name' => 'Maria Souza', 'mp_access_token' => 'APP_USR-super-secret']);
+        $this->owner = Customer::factory()->withMercadoPago(['access_token' => 'APP_USR-super-secret'])->create(['name' => 'Maria Souza']);
     }
 
     private function latestAudit(): PlatformAuditLog

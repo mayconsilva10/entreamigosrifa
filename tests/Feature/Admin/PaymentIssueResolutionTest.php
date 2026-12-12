@@ -30,7 +30,7 @@ class PaymentIssueResolutionTest extends TestCase
         Http::preventStrayRequests();
         $this->withoutVite();
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
         $this->buyer = Customer::factory()->create(['name' => 'Ana Compradora']);
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7], Raffle::UNAVAILABLE, $this->buyer->id)
@@ -44,8 +44,8 @@ class PaymentIssueResolutionTest extends TestCase
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '555',
-            'mp_collector_id' => '123',
+            'gateway_payment_id' => '555',
+            'gateway_collector_id' => '123',
             'issue' => NumberPayment::ISSUE_DUPLICATE,
             'issue_numbers' => [3, 7],
         ]);
@@ -164,7 +164,7 @@ class PaymentIssueResolutionTest extends TestCase
             'status' => NumberPayment::STATUS_EXPIRED,
             'numbers' => [12],
             'amount' => 10,
-            'mp_collector_id' => '123',
+            'gateway_collector_id' => '123',
             'released_at' => now(),
         ]);
 

@@ -1,5 +1,5 @@
 <div class="adm-pix">
-  <img class="adm-pix__qr" src="data:image/png;base64,{{qr_image}}" width="220" height="220" alt="{{t:admin.checkout.pix.qr_alt}}">
+  {{qr_image}}
   <div class="adm-pix__code">
     <label class="adm-label" for="adm-pix-code">{{t:admin.checkout.pix.code}}</label>
     <div class="adm-input-group">

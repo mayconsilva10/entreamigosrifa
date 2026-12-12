@@ -10,11 +10,10 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * Pagamento de números feito pelo colaborador na conta Mercado Pago do dono da rifa.
+ * Pagamento de números feito pelo colaborador na conta do dono da rifa no gateway dele (gateway / gateway_account_id).
  *
  * @property list<int> $numbers
  * @property list<int>|null $issue_numbers
- * @property list<string>|null $duplicate_mp_payment_ids
  * @property list<string>|null $gateway_duplicate_payment_ids
  */
 class NumberPayment extends Model
@@ -61,7 +60,7 @@ class NumberPayment extends Model
     /** Moeda dos pagamentos de números. */
     public const CURRENCY = 'BRL';
 
-    /** Prefixo do external_reference enviado ao Mercado Pago ("np:{id}"). */
+    /** Prefixo da referência externa enviada ao gateway ("np:{id}"). */
     public const REFERENCE_PREFIX = 'np:';
 
     /**
@@ -73,20 +72,6 @@ class NumberPayment extends Model
     /** Gateway dos pagamentos criados antes da escolha de gateway (e padrão da coluna). */
     public const DEFAULT_GATEWAY = 'mercadopago';
 
-    /**
-     * Escrita dupla até a etapa 6: coluna mp_* => coluna gateway_* equivalente.
-     *
-     * @var array<string, string>
-     */
-    public const MIRRORED_GATEWAY_COLUMNS = [
-        'mp_payment_id' => 'gateway_payment_id',
-        'mp_status' => 'gateway_status',
-        'mp_status_detail' => 'gateway_status_detail',
-        'mp_preference_id' => 'gateway_reference_id',
-        'mp_collector_id' => 'gateway_collector_id',
-        'duplicate_mp_payment_ids' => 'gateway_duplicate_payment_ids',
-    ];
-
     protected $attributes = [
         'gateway' => self::DEFAULT_GATEWAY,
     ];
@@ -94,9 +79,8 @@ class NumberPayment extends Model
     protected $fillable = [
         'raffle_id', 'customer_id', 'method', 'status', 'amount', 'numbers',
         'gateway', 'gateway_account_id', 'gateway_payment_id', 'gateway_status', 'gateway_status_detail', 'gateway_reference_id',
-        'gateway_collector_id', 'gateway_duplicate_payment_ids',
-        'mp_payment_id', 'mp_preference_id', 'mp_collector_id', 'checkout_url', 'mp_status', 'mp_status_detail', 'issue', 'issue_numbers',
-        'issue_resolved_at', 'issue_resolved_by', 'duplicate_mp_payment_ids', 'preference_expired_at', 'qr_code', 'qr_code_base64', 'expires_at', 'paid_at', 'refunded_at', 'released_at', 'checked_at',
+        'gateway_collector_id', 'gateway_duplicate_payment_ids', 'checkout_url', 'issue', 'issue_numbers',
+        'issue_resolved_at', 'issue_resolved_by', 'preference_expired_at', 'qr_code', 'qr_code_base64', 'expires_at', 'paid_at', 'refunded_at', 'released_at', 'checked_at',
     ];
 
     protected $hidden = ['qr_code_base64'];
@@ -107,7 +91,6 @@ class NumberPayment extends Model
             'amount' => 'float',
             'numbers' => 'array',
             'issue_numbers' => 'array',
-            'duplicate_mp_payment_ids' => 'array',
             'gateway_duplicate_payment_ids' => 'array',
             'gateway_account_id' => 'integer',
             'preference_expired_at' => 'datetime',
@@ -126,33 +109,6 @@ class NumberPayment extends Model
         static::creating(function (NumberPayment $payment): void {
             $payment->linkOwnerGatewayAccount();
         });
-
-        static::saving(function (NumberPayment $payment): void {
-            $payment->mirrorGatewayColumns();
-        });
-    }
-
-    /**
-     * Mantém mp_* e gateway_* iguais nos pagamentos do Mercado Pago (não salva): o que o código antigo grava em mp_* vai
-     * para gateway_* e o que o código novo grava em gateway_* volta para mp_*; se os dois mudaram, vale o mp_* não nulo.
-     * Pagamentos de outro gateway nunca tocam nas colunas mp_* (mp_payment_id é único).
-     */
-    public function mirrorGatewayColumns(): void
-    {
-        if ($this->gateway !== self::DEFAULT_GATEWAY) {
-            return;
-        }
-
-        foreach (self::MIRRORED_GATEWAY_COLUMNS as $legacy => $column) {
-            $legacyChanged = $this->isDirty($legacy);
-            $columnChanged = $this->isDirty($column);
-
-            if ($legacyChanged && (! $columnChanged || $this->getAttribute($legacy) !== null)) {
-                $this->setAttribute($column, $this->getAttribute($legacy));
-            } elseif ($columnChanged) {
-                $this->setAttribute($legacy, $this->getAttribute($column));
-            }
-        }
     }
 
     /** Pagamento novo sem conta: liga à conta do dono da rifa no gateway do pagamento (não salva). */
@@ -310,7 +266,7 @@ class NumberPayment extends Model
         return self::REFERENCE_PREFIX.$this->id;
     }
 
-    /** Id do NumberPayment a partir do external_reference do Mercado Pago; null se não for nosso. */
+    /** Id do NumberPayment a partir da referência externa do gateway; null se não for nosso. */
     public static function idFromReference(?string $reference): ?int
     {
         $reference = (string) $reference;
@@ -341,7 +297,7 @@ class NumberPayment extends Model
     }
 
     /**
-     * Checkout Pro com tentativa em análise no Mercado Pago (in_process/authorized/pending), dentro do teto:
+     * Checkout Pro com tentativa em análise no gateway (status comum aberto), dentro do teto:
      * não vence localmente pela validade do link, porque ainda pode aprovar.
      */
     public function isInReview(): bool

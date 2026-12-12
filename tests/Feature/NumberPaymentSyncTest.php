@@ -28,7 +28,7 @@ class NumberPaymentSyncTest extends TestCase
         parent::setUp();
         Http::preventStrayRequests();
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
         $this->buyer = Customer::factory()->create();
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7], Raffle::RESERVED, $this->buyer->id)
@@ -42,7 +42,7 @@ class NumberPaymentSyncTest extends TestCase
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '555',
+            'gateway_payment_id' => '555',
         ]);
     }
 
@@ -50,7 +50,7 @@ class NumberPaymentSyncTest extends TestCase
     private function mpPayment(NumberPayment $payment, array $overrides = []): array
     {
         return $overrides + [
-            'id' => (int) $payment->mp_payment_id,
+            'id' => (int) $payment->gateway_payment_id,
             'status' => 'approved',
             'status_detail' => 'accredited',
             'external_reference' => 'np:'.$payment->id,
@@ -62,13 +62,13 @@ class NumberPaymentSyncTest extends TestCase
 
     private function fakeApi(NumberPayment $payment, array $overrides = [], int $status = 200): void
     {
-        Http::fake(['api.mercadopago.com/v1/payments/'.$payment->mp_payment_id => Http::response($this->mpPayment($payment, $overrides), $status)]);
+        Http::fake(['api.mercadopago.com/v1/payments/'.$payment->gateway_payment_id => Http::response($this->mpPayment($payment, $overrides), $status)]);
     }
 
     /** Aprovado na primeira consulta e com outro status na segunda. */
     private function fakeApprovedThen(NumberPayment $payment, array $overrides): void
     {
-        Http::fake(['api.mercadopago.com/v1/payments/'.$payment->mp_payment_id => Http::sequence()
+        Http::fake(['api.mercadopago.com/v1/payments/'.$payment->gateway_payment_id => Http::sequence()
             ->push($this->mpPayment($payment))
             ->push($this->mpPayment($payment, $overrides))]);
     }
@@ -91,7 +91,7 @@ class NumberPaymentSyncTest extends TestCase
         $synced = $this->sync($payment);
 
         $this->assertSame(NumberPayment::STATUS_PENDING, $synced->status);
-        $this->assertSame('pending', $synced->mp_status);
+        $this->assertSame('pending', $synced->gateway_status);
         $this->assertSame(Raffle::RESERVED, $this->situation(3));
     }
 
@@ -116,7 +116,7 @@ class NumberPaymentSyncTest extends TestCase
 
         $this->assertSame(NumberPayment::STATUS_REJECTED, $synced->status);
         $this->assertSame(NumberPayment::ISSUE_AMOUNT_MISMATCH, $synced->issue);
-        $this->assertSame('approved', $synced->mp_status);
+        $this->assertSame('approved', $synced->gateway_status);
         $this->assertSame(Raffle::RESERVED, $this->situation(7));
     }
 
@@ -128,7 +128,7 @@ class NumberPaymentSyncTest extends TestCase
         $synced = $this->sync($payment);
 
         $this->assertSame(NumberPayment::STATUS_PENDING, $synced->status);
-        $this->assertSame('pending', $synced->mp_status);
+        $this->assertSame('pending', $synced->gateway_status);
     }
 
     public function test_approval_saves_mercado_pago_status_and_confirms_numbers(): void
@@ -139,8 +139,8 @@ class NumberPaymentSyncTest extends TestCase
         $synced = $this->sync($payment);
 
         $this->assertSame(NumberPayment::STATUS_APPROVED, $synced->status);
-        $this->assertSame('approved', $synced->mp_status);
-        $this->assertSame('accredited', $synced->mp_status_detail);
+        $this->assertSame('approved', $synced->gateway_status);
+        $this->assertSame('accredited', $synced->gateway_status_detail);
         $this->assertFalse($synced->hasIssue());
         $this->assertSame(Raffle::UNAVAILABLE, $this->situation(3));
     }
@@ -211,7 +211,7 @@ class NumberPaymentSyncTest extends TestCase
             'raffle_id' => $this->raffle->id,
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
-            'mp_payment_id' => '444',
+            'gateway_payment_id' => '444',
         ]);
         $old = $this->payment(['status' => NumberPayment::STATUS_SUPERSEDED]);
         $this->fakeApi($old);

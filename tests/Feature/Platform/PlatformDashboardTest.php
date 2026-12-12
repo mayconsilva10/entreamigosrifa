@@ -36,8 +36,8 @@ class PlatformDashboardTest extends TestCase
     /** @return array{buyer: Customer, r1: Raffle, r2: Raffle, r3: Raffle, r4: Raffle} */
     private function seedPlatform(): array
     {
-        $ownerA = Customer::factory()->create(['email' => 'maria@gmail.com', 'mp_access_token' => 'APP_USR-secret', 'created_at' => $this->at('2026-11-25 09:00')]);
-        $ownerB = Customer::factory()->create(['mp_token_error_at' => $this->at('2026-11-26'), 'created_at' => $this->at('2026-11-20 09:00')]);
+        $ownerA = Customer::factory()->withMercadoPago(['access_token' => 'APP_USR-secret'])->create(['email' => 'maria@gmail.com', 'created_at' => $this->at('2026-11-25 09:00')]);
+        $ownerB = Customer::factory()->withMercadoPago([], ['external_account_id' => '1', 'token_error_at' => $this->at('2026-11-26')])->create(['created_at' => $this->at('2026-11-20 09:00')]);
         $ownerC = Customer::factory()->create(['created_at' => $this->at('2026-11-01 09:00')]);
         $buyer = Customer::factory()->create(['created_at' => $this->at('2026-11-27 09:00')]);
 
@@ -62,8 +62,8 @@ class PlatformDashboardTest extends TestCase
         $payment($r1)->pending()->create(['amount' => 70]);
         $payment($r1)->refunded()->create(['amount' => 80, 'paid_at' => $this->at('2026-11-25 10:00')]);
         $payment($r1)->approved()->withIssue()->create(['amount' => 10, 'paid_at' => $this->at('2026-11-25 11:00'), 'issue_resolved_at' => $this->at('2026-11-26')]);
-        $payment($r1)->pending()->create(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'mp_status' => 'in_process', 'created_at' => $this->at('2026-11-19 10:00')]);
-        $payment($r1)->pending()->create(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'mp_status' => 'in_process', 'created_at' => $this->at('2026-11-27 10:00')]);
+        $payment($r1)->pending()->create(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'gateway_status' => 'in_process', 'created_at' => $this->at('2026-11-19 10:00')]);
+        $payment($r1)->pending()->create(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'gateway_status' => 'in_process', 'created_at' => $this->at('2026-11-27 10:00')]);
 
         return compact('buyer', 'r1', 'r2', 'r3', 'r4');
     }
@@ -176,8 +176,8 @@ class PlatformDashboardTest extends TestCase
         $this->assertSame(['maria@gmail.com', null, null], $owners->pluck('email')->all());
         $this->assertSame(2, $owners[0]->raffles_count);
         $this->assertSame(1, (int) $owners[0]->mp_connected);
-        $this->assertArrayNotHasKey('mp_access_token', $owners[0]->getAttributes());
-        $this->assertArrayNotHasKey('mp_refresh_token', $owners[0]->getAttributes());
+        $this->assertFalse($owners[0]->relationLoaded('mercadoPagoAccount'));
+        $this->assertStringNotContainsString('APP_USR-secret', json_encode($owners[0]->getAttributes()));
     }
 
     public function test_empty_platform_returns_zeros(): void

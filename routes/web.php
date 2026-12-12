@@ -4,6 +4,7 @@ use App\Http\Controllers\Admin;
 use App\Http\Controllers\Api\V1Controller;
 use App\Http\Controllers\GatewayWebhookController;
 use App\Http\Controllers\MercadoPagoController;
+use App\Http\Controllers\PlatformGatewayWebhookController;
 use App\Http\Controllers\Website;
 use App\Http\Middleware\BlockDuringImpersonation;
 use App\Http\Middleware\EnsureCustomerCanUsePanel;
@@ -53,9 +54,15 @@ Route::get('/admin/logout', [Admin\LoginController::class, 'logout']);
 // Fim do "entrar como dono" (faixa no topo do /admin); volta para o detalhe do dono na gestão
 Route::post('/admin/impersonation/leave', [Admin\ImpersonationController::class, 'leave'])->name('admin.impersonation.leave');
 
-// Retorno e webhook do Mercado Pago (liberação de rifas)
+// Retorno e webhook antigos do Mercado Pago (liberação de rifas; cobranças emitidas antes do webhook genérico)
 Route::get('/admin/payments/notificationMp', [MercadoPagoController::class, 'back']);
 Route::post('/admin/payments/notificationMp', [MercadoPagoController::class, 'webhook']);
+
+// Webhook das taxas de liberação recebidas na conta da plataforma, em qualquer gateway do registro
+Route::post('/webhooks/{gateway}/platform', PlatformGatewayWebhookController::class)
+    ->where('gateway', '[a-z0-9_]+')
+    ->middleware('throttle:gateway-webhook')
+    ->name('webhooks.gateway.platform');
 
 // Webhook dos pagamentos de números recebidos na conta do dono (baixa automática); a rota do Mercado Pago é a antiga
 Route::post('/webhooks/mercadopago/owner/{owner}', [GatewayWebhookController::class, 'mercadoPagoOwner'])
@@ -133,6 +140,9 @@ Route::middleware(['auth:admin', EnsureCustomerCanUsePanel::class])->prefix('adm
     // Pagamento da liberação da rifa
     Route::get('/{raffleId}/checkout', [Admin\CheckoutController::class, 'index'])->whereNumber('raffleId')->middleware(BlockDuringImpersonation::class);
     Route::get('/{raffleId}/checkout/status', [Admin\CheckoutController::class, 'status'])->whereNumber('raffleId');
+    Route::get('/{raffleId}/checkout/return', [Admin\CheckoutController::class, 'returnFromCheckout'])->whereNumber('raffleId');
+    Route::post('/{raffleId}/checkout/pix', [Admin\CheckoutController::class, 'pix'])->whereNumber('raffleId')
+        ->middleware(['throttle:10,1', BlockDuringImpersonation::class]);
     Route::post('/{raffleId}/checkout/coupon', [Admin\CheckoutController::class, 'applyCoupon'])->whereNumber('raffleId')
         ->middleware([BlockDuringImpersonation::class, 'throttle:10,1']);
     Route::post('/{raffleId}/checkout/coupon/remove', [Admin\CheckoutController::class, 'removeCoupon'])->whereNumber('raffleId')

@@ -4,6 +4,7 @@ namespace Tests\Feature\Admin;
 
 use App\Http\Requests\ReserveNumbersRequest;
 use App\Models\Customer;
+use App\Models\GatewayAccount;
 use App\Models\Raffle;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -277,7 +278,7 @@ class RaffleFormTest extends TestCase
 
     public function test_mercado_pago_forces_email_and_flags_form(): void
     {
-        $this->owner->forceFill(['mp_access_token' => 'APP_USR-OWNER', 'mp_user_id' => '123'])->save();
+        GatewayAccount::saveMercadoPago($this->owner, ['access_token' => 'APP_USR-OWNER'], ['external_account_id' => '123']);
 
         $html = $this->actingAs($this->owner, 'admin')->get('/admin/sortition/create')->assertOk()->getContent();
         preg_match('#<script type="application/json" id="adm-raffle-form-data">(.+?)</script>#s', $html, $match);
@@ -358,7 +359,7 @@ class RaffleFormTest extends TestCase
 
     public function test_mode_stays_editable_and_mercado_pago_locks_email(): void
     {
-        $this->owner->forceFill(['mp_access_token' => 'APP_USR-OWNER', 'mp_user_id' => '123'])->save();
+        GatewayAccount::saveMercadoPago($this->owner, ['access_token' => 'APP_USR-OWNER'], ['external_account_id' => '123']);
         $buyer = Customer::factory()->create();
         $raffle = Raffle::factory()->withNumbers([1], Raffle::RESERVED, $buyer->id)->create(['customer_id' => $this->owner->id]);
 

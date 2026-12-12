@@ -6,7 +6,7 @@ use App\Models\PlatformSetting;
 use App\Models\Raffle;
 use App\Services\AdminDashboard;
 use App\Services\LoteriaFederal;
-use App\Services\MercadoPago;
+use App\Services\ReleaseFee;
 use App\Support\AdminUi;
 use App\Support\LegacyView;
 use App\Support\Media;
@@ -261,7 +261,7 @@ class HomeController extends PanelController
     /** Tarifa de liberação a pagar (já com o desconto do cupom), formatada. */
     private function releaseAmount(Raffle $raffle): string
     {
-        return Money::format(MercadoPago::releaseAmount($raffle), PlatformSetting::FEE_CURRENCY);
+        return Money::format(ReleaseFee::amount($raffle), PlatformSetting::FEE_CURRENCY);
     }
 
     /** @param  array{tr: string, numeroConcurso: string, numeroConcursoProximo: string, dataApuracao: string}  $result */

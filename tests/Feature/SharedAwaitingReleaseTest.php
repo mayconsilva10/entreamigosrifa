@@ -42,7 +42,8 @@ class SharedAwaitingReleaseTest extends TestCase
             ->assertDontSee(__('raffle.awaiting_owner_button'))
             ->assertDontSee('sdk.mercadopago.com', false);
 
-        Http::assertSentCount(1);
+        // Uma busca pela referência nova ("rl:{id}") e outra pelo id puro das cobranças antigas do Mercado Pago
+        Http::assertSentCount(2);
     }
 
     public function test_owner_logged_in_panel_gets_button_to_release_checkout(): void

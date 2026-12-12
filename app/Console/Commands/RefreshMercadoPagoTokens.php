@@ -2,7 +2,8 @@
 
 namespace App\Console\Commands;
 
-use App\Models\Customer;
+use App\Models\GatewayAccount;
+use App\Services\Gateways\MercadoPagoGateway;
 use App\Services\MercadoPago;
 use App\Services\MercadoPagoOAuth;
 use App\Support\Heartbeat;
@@ -13,7 +14,7 @@ use Throwable;
 /**
  * Renova os tokens OAuth do Mercado Pago dos donos antes de vencerem (validade de 180 dias).
  * A falha de um dono é registrada e não interrompe os demais; renovação recusada marca o dono para reconectar.
- * Também identifica a conta (mp_user_id) dos donos com token manual que ainda não a têm.
+ * Também identifica a conta (external_account_id) dos donos com token manual que ainda não a têm.
  */
 class RefreshMercadoPagoTokens extends Command
 {
@@ -37,11 +38,18 @@ class RefreshMercadoPagoTokens extends Command
 
         $renewed = $failed = 0;
 
-        Customer::query()
-            ->whereNotNull('mp_refresh_token')
-            ->where('mp_token_expires_at', '<=', now()->addDays(MercadoPagoOAuth::REFRESH_BEFORE_DAYS))
-            ->chunkById(50, function ($owners) use ($oauth, &$renewed, &$failed) {
-                foreach ($owners as $owner) {
+        GatewayAccount::query()
+            ->forGateway(MercadoPagoGateway::KEY)
+            ->where('token_expires_at', '<=', now()->addDays(MercadoPagoOAuth::REFRESH_BEFORE_DAYS))
+            ->with('customer')
+            ->chunkById(50, function ($accounts) use ($oauth, &$renewed, &$failed) {
+                foreach ($accounts as $account) {
+                    $owner = $account->customer;
+                    if ($owner === null || $account->credential('refresh_token') === '') {
+                        continue;
+                    }
+                    $owner->setRelation('mercadoPagoAccount', $account);
+
                     try {
                         $ok = $oauth->refresh($owner);
                     } catch (Throwable $e) {
@@ -66,18 +74,24 @@ class RefreshMercadoPagoTokens extends Command
 
     /**
      * Donos com token manual e sem a conta conhecida (salvos antes da consulta a /users/me ou que desconectaram o OAuth):
-     * preenche mp_user_id. Falha na consulta só fica para a próxima execução.
+     * preenche a conta. Falha na consulta só fica para a próxima execução.
      */
     private function rememberManualAccounts(): int
     {
         $found = 0;
 
-        Customer::query()
-            ->whereNull('mp_user_id')
-            ->whereNull('mp_access_token')
-            ->where('settings', 'like', '%access_token%')
-            ->chunkById(50, function ($owners) use (&$found) {
-                foreach ($owners as $owner) {
+        GatewayAccount::query()
+            ->forGateway(MercadoPagoGateway::KEY)
+            ->whereNull('external_account_id')
+            ->with('customer')
+            ->chunkById(50, function ($accounts) use (&$found) {
+                foreach ($accounts as $account) {
+                    $owner = $account->customer;
+                    if ($owner === null || $account->credential('manual_access_token') === '' || $account->credential('access_token') !== '') {
+                        continue;
+                    }
+                    $owner->setRelation('mercadoPagoAccount', $account);
+
                     if (MercadoPago::rememberManualAccount($owner)) {
                         $found++;
                     }

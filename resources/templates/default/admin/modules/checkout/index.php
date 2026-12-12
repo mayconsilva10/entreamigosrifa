@@ -50,7 +50,7 @@
       </div>
     </div>
 
-    <p class="adm-checkout__secure"><i class="bi bi-shield-lock" aria-hidden="true"></i>{{t:admin.checkout.summary.secure}}</p>
+    <p class="adm-checkout__secure"><i class="bi bi-shield-lock" aria-hidden="true"></i>{{secure}}</p>
   </section>
 
   <div class="adm-checkout__methods">
@@ -65,15 +65,6 @@
       {{pix}}
     </section>
 
-    <section class="adm-card adm-fsection" aria-labelledby="adm-checkout-card">
-      <header class="adm-fsection__head">
-        <span class="adm-fsection__icon" aria-hidden="true"><i class="bi bi-credit-card"></i></span>
-        <div>
-          <h2 class="adm-fsection__title" id="adm-checkout-card">{{t:admin.checkout.card.title}}</h2>
-          <p class="adm-hint">{{t:admin.checkout.card.hint}}</p>
-        </div>
-      </header>
-      {{checkout_pro}}
-    </section>
+    {{card}}
   </div>
 </div>

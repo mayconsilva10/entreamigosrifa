@@ -49,7 +49,7 @@ class MercadoPagoTokenConnectTest extends TestCase
 
         $owner = $this->owner->fresh();
         $this->assertSame('APP_USR-NOVO', $owner->mercadoPagoToken());
-        $this->assertSame('987654', (string) $owner->mp_user_id);
+        $this->assertSame('987654', $owner->mercadoPagoAccountId());
         $this->assertInstanceOf(MercadoPagoGateway::class, (new PaymentGateways)->forOwner($owner));
         Http::assertSent(fn (HttpRequest $request) => $request->hasHeader('Authorization', 'Bearer APP_USR-NOVO'));
 
@@ -92,7 +92,7 @@ class MercadoPagoTokenConnectTest extends TestCase
 
         $owner = $this->owner->fresh();
         $this->assertSame('', $owner->mercadoPagoToken());
-        $this->assertNull($owner->mp_user_id);
+        $this->assertNull($owner->mercadoPagoAccountId());
     }
 
     public function test_saving_the_pix_form_keeps_the_mercado_pago_token(): void

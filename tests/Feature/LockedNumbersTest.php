@@ -31,7 +31,7 @@ class LockedNumbersTest extends TestCase
         Http::preventStrayRequests();
         $this->withoutVite();
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
         $this->buyer = Customer::factory()->create();
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7, 9], Raffle::RESERVED, $this->buyer->id)
@@ -46,7 +46,7 @@ class LockedNumbersTest extends TestCase
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '555',
+            'gateway_payment_id' => '555',
         ]);
     }
 
@@ -75,9 +75,9 @@ class LockedNumbersTest extends TestCase
     {
         $other = Customer::factory()->create();
         $this->payment();
-        $this->payment(['mp_payment_id' => '556', 'numbers' => [20], 'expires_at' => now()->subMinute()]);
-        $this->payment(['mp_payment_id' => '557', 'numbers' => [21], 'status' => NumberPayment::STATUS_SUPERSEDED]);
-        $this->payment(['mp_payment_id' => '558', 'numbers' => [22], 'customer_id' => $other->id]);
+        $this->payment(['gateway_payment_id' => '556', 'numbers' => [20], 'expires_at' => now()->subMinute()]);
+        $this->payment(['gateway_payment_id' => '557', 'numbers' => [21], 'status' => NumberPayment::STATUS_SUPERSEDED]);
+        $this->payment(['gateway_payment_id' => '558', 'numbers' => [22], 'customer_id' => $other->id]);
 
         $numbers = app(RaffleNumbers::class);
 
@@ -189,7 +189,7 @@ class LockedNumbersTest extends TestCase
 
     public function test_release_orphans_keeps_paid_numbers_of_approved_payments(): void
     {
-        NumberPayment::factory()->approved()->create(['raffle_id' => $this->raffle->id, 'customer_id' => $this->buyer->id, 'numbers' => [3, 7], 'mp_payment_id' => '555']);
+        NumberPayment::factory()->approved()->create(['raffle_id' => $this->raffle->id, 'customer_id' => $this->buyer->id, 'numbers' => [3, 7], 'gateway_payment_id' => '555']);
         $this->raffle->takenNumbers()->whereIn('number', [3, 7])->update(['situation' => Raffle::UNAVAILABLE]);
         $this->buyer->delete();
 

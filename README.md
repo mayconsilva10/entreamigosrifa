@@ -60,7 +60,7 @@ Situação de cada número (JSON em `sortition.numbers`): `D` disponível, `R` r
 
 | Variável | Uso |
 |---|---|
-| `MP_PUBLIC_KEY`, `MP_ACCESS_TOKEN` | Conta Mercado Pago da plataforma. Localmente use credenciais `TEST-` |
+| `MP_ACCESS_TOKEN` | Opcional: reserva da taxa de liberação enquanto nenhum gateway (Mercado Pago, Asaas ou Stripe) estiver ativo em Gestão > Configurações > Recebimento da plataforma. Localmente use credenciais `TEST-` |
 | `GOOGLE_CLIENT_ID` | Botão "Entrar com Google" |
 | `JWT_KEY` | Assinatura dos tokens de `POST /api/v1/auth` |
 | `RIFA_VALUE_BY_NUMBER` | Valor padrão por número (a linha `owner` id=1 tem prioridade) |

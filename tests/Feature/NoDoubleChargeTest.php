@@ -32,7 +32,7 @@ class NoDoubleChargeTest extends TestCase
         parent::setUp();
         Http::preventStrayRequests();
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
         $this->buyer = Customer::factory()->create(['name' => 'Maria Souza']);
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7], Raffle::RESERVED, $this->buyer->id)
@@ -46,7 +46,7 @@ class NoDoubleChargeTest extends TestCase
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '555',
+            'gateway_payment_id' => '555',
         ]);
     }
 
@@ -135,7 +135,7 @@ class NoDoubleChargeTest extends TestCase
 
         $old->refresh();
         $this->assertSame(NumberPayment::STATUS_SUPERSEDED, $old->status);
-        $this->assertSame('cancelled', $old->mp_status);
+        $this->assertSame('cancelled', $old->gateway_status);
         Http::assertSent(fn (HttpRequest $request) => $request->method() === 'PUT'
             && str_ends_with($request->url(), '/v1/payments/555')
             && $request['status'] === 'cancelled');
@@ -205,7 +205,7 @@ class NoDoubleChargeTest extends TestCase
         $this->actingAs($this->buyer, 'website')->get('/getMercadoPagoCheckOut/moto')->assertRedirect('https://mp.test/pay');
 
         $payment = NumberPayment::query()->sole();
-        $this->assertSame('PREF-1', $payment->mp_preference_id);
+        $this->assertSame('PREF-1', $payment->gateway_reference_id);
         $this->assertSame('https://mp.test/pay', $payment->checkout_url);
         Http::assertSentCount(1);
         Http::assertSent(fn (HttpRequest $request) => $request['expires'] === true
@@ -217,8 +217,8 @@ class NoDoubleChargeTest extends TestCase
     {
         $old = $this->payment([
             'method' => NumberPayment::METHOD_CHECKOUT_PRO,
-            'mp_payment_id' => null,
-            'mp_preference_id' => 'PREF-1',
+            'gateway_payment_id' => null,
+            'gateway_reference_id' => 'PREF-1',
             'checkout_url' => 'https://mp.test/old',
             'numbers' => [3],
             'amount' => 10,
@@ -238,7 +238,7 @@ class NoDoubleChargeTest extends TestCase
         Http::assertSent(fn (HttpRequest $request) => $request->method() === 'PUT'
             && str_ends_with($request->url(), '/checkout/preferences/PREF-1')
             && $request['expires'] === true);
-        $this->assertSame('PREF-2', NumberPayment::query()->pending()->sole()->mp_preference_id);
+        $this->assertSame('PREF-2', NumberPayment::query()->pending()->sole()->gateway_reference_id);
     }
 
     public function test_approval_cancels_the_other_pending_charges_of_the_buyer(): void
@@ -246,8 +246,8 @@ class NoDoubleChargeTest extends TestCase
         $pix = $this->payment();
         $checkout = $this->payment([
             'method' => NumberPayment::METHOD_CHECKOUT_PRO,
-            'mp_payment_id' => null,
-            'mp_preference_id' => 'PREF-1',
+            'gateway_payment_id' => null,
+            'gateway_reference_id' => 'PREF-1',
             'expires_at' => now()->addHours(20),
         ]);
         Http::fake([
@@ -265,12 +265,12 @@ class NoDoubleChargeTest extends TestCase
 
     public function test_sync_command_applies_a_superseded_pix_paid_later_and_flags_the_duplicate(): void
     {
-        $paid = $this->payment(['mp_payment_id' => '555']);
+        $paid = $this->payment(['gateway_payment_id' => '555']);
         $paid->forceFill(['status' => NumberPayment::STATUS_APPROVED, 'paid_at' => now()])->save();
         $this->raffle->takenNumbers()->whereIn('number', [3, 7])->update(['situation' => Raffle::UNAVAILABLE]);
 
-        $superseded = $this->payment(['mp_payment_id' => '556', 'status' => NumberPayment::STATUS_SUPERSEDED]);
-        $cancelled = $this->payment(['mp_payment_id' => '557', 'status' => NumberPayment::STATUS_SUPERSEDED, 'mp_status' => 'cancelled']);
+        $superseded = $this->payment(['gateway_payment_id' => '556', 'status' => NumberPayment::STATUS_SUPERSEDED]);
+        $cancelled = $this->payment(['gateway_payment_id' => '557', 'status' => NumberPayment::STATUS_SUPERSEDED, 'gateway_status' => 'cancelled']);
         Http::fake(['api.mercadopago.com/v1/payments/556' => Http::response($this->mpPayment($superseded, 556))]);
 
         $this->artisan('payments:sync-pending')->assertSuccessful();
@@ -286,10 +286,10 @@ class NoDoubleChargeTest extends TestCase
     public function test_sync_command_checks_overdue_pending_payments_before_expiring_them(): void
     {
         $overdue = ['expires_at' => now()->subHours(3), 'numbers' => [50], 'amount' => 10];
-        $unanswered = $this->payment(['mp_payment_id' => '601', 'customer_id' => Customer::factory()->create()->id] + $overdue);
-        $stillPending = $this->payment(['mp_payment_id' => '602', 'customer_id' => Customer::factory()->create()->id] + $overdue);
-        $paidLate = $this->payment(['mp_payment_id' => '603', 'expires_at' => now()->subHours(3)]);
-        $outOfBudget = $this->payment(['mp_payment_id' => '604', 'customer_id' => Customer::factory()->create()->id, 'checked_at' => now()] + $overdue);
+        $unanswered = $this->payment(['gateway_payment_id' => '601', 'customer_id' => Customer::factory()->create()->id] + $overdue);
+        $stillPending = $this->payment(['gateway_payment_id' => '602', 'customer_id' => Customer::factory()->create()->id] + $overdue);
+        $paidLate = $this->payment(['gateway_payment_id' => '603', 'expires_at' => now()->subHours(3)]);
+        $outOfBudget = $this->payment(['gateway_payment_id' => '604', 'customer_id' => Customer::factory()->create()->id, 'checked_at' => now()] + $overdue);
         Http::fake([
             'api.mercadopago.com/v1/payments/601' => Http::response(['message' => 'down'], 500),
             'api.mercadopago.com/v1/payments/602' => Http::response($this->mpPayment($stillPending, 602, ['status' => 'cancelled', 'status_detail' => 'expired'])),

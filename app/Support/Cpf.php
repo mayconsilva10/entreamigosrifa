@@ -36,4 +36,10 @@ class Cpf
 
         return true;
     }
+
+    /** CPF válido ou CNPJ com 14 dígitos (o gateway confere o CNPJ ao criar o cliente). */
+    public static function isValidDocument(?string $value): bool
+    {
+        return self::isValid($value) || strlen(self::digits($value)) === 14;
+    }
 }

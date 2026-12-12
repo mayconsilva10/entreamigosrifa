@@ -4,6 +4,8 @@ namespace App\Services\Platform;
 
 use App\Models\Transaction;
 use App\Services\AdminPaymentHistory;
+use App\Services\Gateways\Platform\PlatformGateway;
+use App\Services\Gateways\Platform\PlatformGateways;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -12,8 +14,9 @@ use Throwable;
 
 /**
  * Financeiro da gestão: tarifas de liberação (transactions = receita da plataforma) de todos os donos.
- * Filtros: ?from=Y-m-d&to=Y-m-d (criação), status=approved|pending|refunded|failed, gateway=mercadopago|manual,
- * q (título/código da rifa, dono nome/e-mail, id do Mercado Pago, id da transação ou da rifa), page.
+ * Filtros: ?from=Y-m-d&to=Y-m-d (criação), status=approved|pending|refunded|failed, gateway=chave do registro
+ * rifa.platform_gateways (mercadopago, asaas...) ou manual, q (título/código da rifa, dono nome/e-mail, id no gateway,
+ * id da transação ou da rifa), page.
  * O valor de cada tarifa vem do payload (AdminPaymentHistory::amount), por isso os totais são somados em PHP, em lotes.
  */
 class PlatformFinance
@@ -26,15 +29,10 @@ class PlatformFinance
     /** Grupos com total em dinheiro no topo da tela. */
     public const TOTALS = ['approved', 'pending', 'refunded'];
 
-    public const GATEWAYS = ['mercadopago', 'manual'];
-
-    /** Valores gravados em transactions.gateway para a conta Mercado Pago da plataforma. */
-    public const MERCADOPAGO_GATEWAYS = ['MP', 'mercadopago'];
-
     /** Situação do gateway por grupo (o que não está aqui é "failed": recusado, cancelado, desconhecido). */
     private const STATUS_GROUPS = [
         'approved' => ['approved'],
-        'pending' => ['pending', 'in_process', 'authorized', 'in_mediation'],
+        'pending' => ['pending', 'in_process', 'authorized', 'in_mediation', 'in_review'],
         'refunded' => ['refunded', 'charged_back'],
     ];
 
@@ -51,9 +49,43 @@ class PlatformFinance
         return 'failed';
     }
 
-    public static function isMercadoPago(Transaction $transaction): bool
+    public function __construct(private PlatformGateways $gateways) {}
+
+    /**
+     * Opções do filtro de gateway: as chaves do registro da plataforma e "manual" (liberação pela gestão).
+     *
+     * @return list<string>
+     */
+    public function gatewayFilters(): array
     {
-        return in_array((string) $transaction->gateway, self::MERCADOPAGO_GATEWAYS, true);
+        return [...array_keys($this->gateways->all()), PlatformRaffleActions::GATEWAY_MANUAL];
+    }
+
+    /**
+     * Gateway em que a tarifa foi cobrada (registro, com a conta salva dele; o Mercado Pago sem conta salva usa o .env);
+     * null = manual/cupom ou fora do registro.
+     */
+    public function gatewayFor(Transaction $transaction): ?PlatformGateway
+    {
+        $key = $transaction->gatewayKey();
+
+        return $key !== null ? $this->gateways->get($key) : null;
+    }
+
+    /** Nome do gateway da tarifa para exibição ("Manual" traduzido; fora do registro, o valor gravado). */
+    public static function gatewayLabel(Transaction $transaction): string
+    {
+        return $transaction->gateway === PlatformRaffleActions::GATEWAY_MANUAL
+            ? __('platform.finance.gateways.manual')
+            : $transaction->gatewayLabel();
+    }
+
+    /** Nome de uma opção do filtro de gateway. */
+    public function filterLabel(string $gateway): string
+    {
+        return $gateway === PlatformRaffleActions::GATEWAY_MANUAL
+            ? __('platform.finance.gateways.manual')
+            : $this->gateways->classFor($gateway)::fromAccount(null)->label();
     }
 
     /**
@@ -74,7 +106,7 @@ class PlatformFinance
         return [
             'q' => mb_substr(trim((string) ($query['q'] ?? '')), 0, 100),
             'status' => in_array($query['status'] ?? '', array_slice(self::CHIPS, 1), true) ? (string) $query['status'] : '',
-            'gateway' => in_array($query['gateway'] ?? '', self::GATEWAYS, true) ? (string) $query['gateway'] : '',
+            'gateway' => in_array($query['gateway'] ?? '', $this->gatewayFilters(), true) ? (string) $query['gateway'] : '',
             'from' => $from,
             'to' => $to,
         ];
@@ -145,9 +177,9 @@ class PlatformFinance
         }
 
         match ($filters['gateway']) {
-            'mercadopago' => $query->whereIn('transactions.gateway', self::MERCADOPAGO_GATEWAYS),
-            'manual' => $query->where('transactions.gateway', PlatformRaffleActions::GATEWAY_MANUAL),
-            default => null,
+            '' => null,
+            PlatformRaffleActions::GATEWAY_MANUAL => $query->where('transactions.gateway', PlatformRaffleActions::GATEWAY_MANUAL),
+            default => $query->forGateway($filters['gateway']),
         };
 
         $this->applySearch($query, $filters['q']);

@@ -1,6 +1,7 @@
 {{header}}
 <div class="adm-dash">
   <div class="adm-dash__main">
+    {{gateways}}
     {{fees}}
     {{notice}}
   </div>

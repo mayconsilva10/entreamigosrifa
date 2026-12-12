@@ -28,7 +28,7 @@ class PaymentGatewaysTest extends TestCase
         parent::setUp();
         Http::preventStrayRequests();
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
     }
 
     private function gateway(): MercadoPagoGateway

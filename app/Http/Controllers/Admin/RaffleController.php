@@ -14,9 +14,9 @@ use App\Services\AdminRafflePayments;
 use App\Services\Gateways\MercadoPagoGateway;
 use App\Services\Gateways\PaymentGateways;
 use App\Services\LoteriaFederal;
-use App\Services\MercadoPago;
 use App\Services\NumberPaymentSync;
 use App\Services\RaffleNumbers;
+use App\Services\ReleaseFee;
 use App\Support\AdminUi;
 use App\Support\LegacyView;
 use App\Support\Media;
@@ -237,7 +237,7 @@ class RaffleController extends PanelController
         // Rifa aguardando liberação (e não suspensa): o botão principal leva direto ao pagamento
         $payable = $raffle->status === Raffle::STATUS_AWAITING_PAYMENT && ! $raffle->isSuspended();
         $manageUrl = url('/admin/sortition/'.$raffle->id.'/listSortition');
-        $releaseAmount = $payable ? Money::format(MercadoPago::releaseAmount($raffle), PlatformSetting::FEE_CURRENCY) : '';
+        $releaseAmount = $payable ? Money::format(ReleaseFee::amount($raffle), PlatformSetting::FEE_CURRENCY) : '';
 
         $primaryAction = $payable
             ? '<a class="adm-btn adm-btn--primary adm-btn--sm adm-rl__manage adm-rl__pay" href="'.e(url('/admin/'.$raffle->id.'/checkout')).'"'

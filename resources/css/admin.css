@@ -5191,10 +5191,6 @@ textarea.adm-input {
     margin-top: 4px;
 }
 
-.adm-checkout__mp {
-    min-height: 48px;
-}
-
 /* Histórico de pagamentos */
 .adm-history .adm-toolbar {
     margin-bottom: 16px;
@@ -6119,6 +6115,61 @@ html[data-loading] button {
     gap: 8px;
     margin-bottom: 16px;
     font-weight: 600;
+}
+
+/* Recebimento da plataforma: um card por gateway do registro */
+.adm-pgw__list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 16px;
+}
+
+.adm-pgw {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+.adm-pgw .adm-notice {
+    margin: 0;
+}
+
+.adm-pgw__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.adm-pgw__url {
+    display: block;
+    padding: 8px 10px;
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--ink-900);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+}
+
+.adm-pgw__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+}
+
+.adm-pgw__selector {
+    padding: 16px;
+    border-radius: var(--radius);
+    background: var(--bg);
 }
 
 /* ============ Gestão da plataforma: Operação (saúde do sistema) ============ */

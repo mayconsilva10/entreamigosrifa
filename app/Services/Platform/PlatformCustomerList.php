@@ -26,7 +26,9 @@ class PlatformCustomerList
 
     public const SORTS = ['recent', 'oldest', 'volume'];
 
-    private const TOKEN_PRESENT = "(customers.mp_access_token IS NOT NULL AND customers.mp_access_token <> '')";
+    private const TOKEN_PRESENT = Customer::MERCADO_PAGO_OAUTH_SQL;
+
+    private const TOKEN_ERROR = Customer::MERCADO_PAGO_TOKEN_ERROR_SQL;
 
     /**
      * @param  array<string, mixed>  $query
@@ -56,7 +58,8 @@ class PlatformCustomerList
 
         $items = $filtered
             ->select(['customers.id', 'customers.name', 'customers.email', 'customers.phone', 'customers.created_at',
-                'customers.last_login_at', 'customers.blocked_at', 'customers.mp_token_error_at'])
+                'customers.last_login_at', 'customers.blocked_at'])
+            ->selectRaw(self::TOKEN_ERROR.' AS mp_error_at')
             ->selectRaw('CASE WHEN '.self::TOKEN_PRESENT.' THEN 1 ELSE 0 END AS mp_connected')
             ->withCount(['raffles', 'raffles as active_raffles_count' => fn (Builder $raffles) => $raffles->where('status', Raffle::STATUS_ACTIVE)])
             ->when($withVolume, fn (Builder $builder) => $builder->withSum(
@@ -118,9 +121,9 @@ class PlatformCustomerList
     private function applyMercadoPago(Builder $query, string $mp): void
     {
         match ($mp) {
-            'connected' => $query->whereRaw(self::TOKEN_PRESENT)->whereNull('customers.mp_token_error_at'),
-            'error' => $query->whereNotNull('customers.mp_token_error_at'),
-            'none' => $query->whereRaw('NOT '.self::TOKEN_PRESENT)->whereNull('customers.mp_token_error_at'),
+            'connected' => $query->whereRaw(self::TOKEN_PRESENT)->whereRaw(self::TOKEN_ERROR.' IS NULL'),
+            'error' => $query->whereRaw(self::TOKEN_ERROR.' IS NOT NULL'),
+            'none' => $query->whereRaw('NOT '.self::TOKEN_PRESENT)->whereRaw(self::TOKEN_ERROR.' IS NULL'),
             default => null,
         };
     }
@@ -137,9 +140,9 @@ class PlatformCustomerList
         $row = $query->toBase()
             ->selectRaw('COUNT(*) AS total')
             ->selectRaw("SUM(CASE WHEN {$active} THEN 1 ELSE 0 END) AS active")
-            ->selectRaw('SUM(CASE WHEN '.self::TOKEN_PRESENT.' AND customers.mp_token_error_at IS NULL THEN 1 ELSE 0 END) AS connected')
-            ->selectRaw('SUM(CASE WHEN customers.mp_token_error_at IS NOT NULL THEN 1 ELSE 0 END) AS with_error')
-            ->selectRaw('SUM(CASE WHEN NOT '.self::TOKEN_PRESENT.' AND customers.mp_token_error_at IS NULL THEN 1 ELSE 0 END) AS without_mp')
+            ->selectRaw('SUM(CASE WHEN '.self::TOKEN_PRESENT.' AND '.self::TOKEN_ERROR.' IS NULL THEN 1 ELSE 0 END) AS connected')
+            ->selectRaw('SUM(CASE WHEN '.self::TOKEN_ERROR.' IS NOT NULL THEN 1 ELSE 0 END) AS with_error')
+            ->selectRaw('SUM(CASE WHEN NOT '.self::TOKEN_PRESENT.' AND '.self::TOKEN_ERROR.' IS NULL THEN 1 ELSE 0 END) AS without_mp')
             ->selectRaw('SUM(CASE WHEN customers.blocked_at IS NOT NULL THEN 1 ELSE 0 END) AS blocked')
             ->first();
 

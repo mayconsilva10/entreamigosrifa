@@ -30,7 +30,7 @@ class OwnerMercadoPagoPaymentsTest extends TestCase
         Http::preventStrayRequests();
         $this->withoutVite();
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
         $this->buyer = Customer::factory()->create(['name' => 'Maria Souza']);
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7], Raffle::RESERVED, $this->buyer->id)
@@ -44,7 +44,7 @@ class OwnerMercadoPagoPaymentsTest extends TestCase
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '555',
+            'gateway_payment_id' => '555',
         ]);
     }
 
@@ -79,7 +79,7 @@ class OwnerMercadoPagoPaymentsTest extends TestCase
             'total_pay_label' => 'R$ 20,00',
             'status_url' => url('/checkout/moto/pix/'.$payment->id),
         ]);
-        $this->assertSame('555', $payment->mp_payment_id);
+        $this->assertSame('555', $payment->gateway_payment_id);
         $this->assertSame(20.0, $payment->amount);
 
         Http::assertSent(fn (HttpRequest $request) => $request->hasHeader('Authorization', 'Bearer OWNER-TOKEN')
@@ -172,7 +172,7 @@ class OwnerMercadoPagoPaymentsTest extends TestCase
 
     public function test_webhook_ignores_payments_of_another_owner_and_underpaid_amounts(): void
     {
-        $intruder = Customer::factory()->create(['mp_access_token' => 'INTRUDER']);
+        $intruder = Customer::factory()->withMercadoPago(['access_token' => 'INTRUDER'], [])->create();
         $payment = $this->pendingPayment();
         Http::fake(['api.mercadopago.com/v1/payments/555' => Http::sequence()
             ->push($this->approvedPayment($payment))
@@ -250,7 +250,7 @@ class OwnerMercadoPagoPaymentsTest extends TestCase
 
     public function test_checkout_return_trusts_the_api_not_the_query_string(): void
     {
-        $payment = $this->pendingPayment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'mp_payment_id' => null]);
+        $payment = $this->pendingPayment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'gateway_payment_id' => null]);
         Http::fake([
             'api.mercadopago.com/v1/payments/999' => Http::response(['id' => 999, 'status' => 'approved', 'external_reference' => 'np:12345', 'transaction_amount' => 20]),
             'api.mercadopago.com/v1/payments/556' => Http::response(['id' => 556, 'status' => 'approved', 'external_reference' => 'np:'.$payment->id, 'transaction_amount' => 20, 'currency_id' => 'BRL', 'collector_id' => 123]),
@@ -259,18 +259,18 @@ class OwnerMercadoPagoPaymentsTest extends TestCase
         $this->get('/checkoutFinish/moto?number_payment='.$payment->id.'&status_sys=mp_success&payment_id=999')
             ->assertRedirect('/checkoutFinish/moto?type_payment=mp');
         $this->assertSame(NumberPayment::STATUS_PENDING, $payment->fresh()->status);
-        $this->assertNull($payment->fresh()->mp_payment_id);
+        $this->assertNull($payment->fresh()->gateway_payment_id);
 
         $this->get('/checkoutFinish/moto?number_payment='.$payment->id.'&status_sys=mp_success&payment_id=556');
         $this->assertSame(NumberPayment::STATUS_APPROVED, $payment->fresh()->status);
-        $this->assertSame('556', $payment->fresh()->mp_payment_id);
+        $this->assertSame('556', $payment->fresh()->gateway_payment_id);
         $this->assertSame(Raffle::UNAVAILABLE, $this->situation(3));
     }
 
     public function test_sync_command_approves_lost_webhooks_and_expires_old_pix(): void
     {
         $payment = $this->pendingPayment();
-        $old = $this->pendingPayment(['mp_payment_id' => '777', 'customer_id' => Customer::factory()->create()->id, 'numbers' => [50], 'expires_at' => now()->subHours(3)]);
+        $old = $this->pendingPayment(['gateway_payment_id' => '777', 'customer_id' => Customer::factory()->create()->id, 'numbers' => [50], 'expires_at' => now()->subHours(3)]);
         Http::fake([
             'api.mercadopago.com/v1/payments/555' => Http::response($this->approvedPayment($payment)),
             'api.mercadopago.com/v1/payments/777' => Http::response(['id' => 777, 'status' => 'pending', 'external_reference' => 'np:'.$old->id, 'collector_id' => 123]),

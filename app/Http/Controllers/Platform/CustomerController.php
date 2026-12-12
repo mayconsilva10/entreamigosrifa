@@ -203,8 +203,8 @@ class CustomerController extends PlatformController
 
         $before = [
             'mp_connected' => $owner->hasMercadoPagoConnected(),
-            'mp_user_id' => $owner->mp_user_id,
-            'mp_token_error_at' => $owner->mp_token_error_at?->toIso8601String(),
+            'mp_user_id' => $owner->mercadoPagoAccountId(),
+            'mp_token_error_at' => $owner->mercadoPagoTokenErrorAt()?->toIso8601String(),
         ];
         $owner->disconnectMercadoPago();
         PlatformAudit::record('customer.mp_disconnected', $owner, [
@@ -370,10 +370,13 @@ class CustomerController extends PlatformController
     {
         $connected = array_key_exists('mp_connected', $customer->getAttributes())
             ? (int) $customer->getAttribute('mp_connected') === 1
-            : $customer->hasMercadoPagoConnected();
+ : $customer->hasMercadoPagoConnected();
+        $tokenError = array_key_exists('mp_error_at', $customer->getAttributes())
+            ? $customer->getAttribute('mp_error_at') !== null
+            : $customer->hasMercadoPagoTokenError();
 
         return match (true) {
-            $customer->mp_token_error_at !== null => AdminUi::badge('rejected', __('platform.customers.mp.error')),
+            $tokenError => AdminUi::badge('rejected', __('platform.customers.mp.error')),
             $connected => AdminUi::badge('paid', __('platform.customers.mp.connected')),
             default => AdminUi::badge('expired', __('platform.customers.mp.none')),
         };
@@ -449,14 +452,15 @@ class CustomerController extends PlatformController
     private function mercadoPagoCard(Customer $owner): string
     {
         $items = ['status' => ''];
-        if ($owner->mp_user_id) {
-            $items['account'] = (string) $owner->mp_user_id;
+        $account = $owner->mercadoPagoAccount;
+        if ($owner->mercadoPagoAccountId() !== null) {
+            $items['account'] = (string) $owner->mercadoPagoAccountId();
         }
-        if ($owner->mp_token_error_at) {
-            $items['error_since'] = $owner->mp_token_error_at->translatedFormat(__('common.datetime_format'));
+        if ($owner->mercadoPagoTokenErrorAt() !== null) {
+            $items['error_since'] = $owner->mercadoPagoTokenErrorAt()->translatedFormat(__('common.datetime_format'));
         }
-        if ($owner->hasMercadoPagoConnected() && $owner->mp_token_expires_at) {
-            $items['expires'] = $owner->mp_token_expires_at->translatedFormat(__('common.datetime_format'));
+        if ($owner->hasMercadoPagoConnected() && $account?->token_expires_at !== null) {
+            $items['expires'] = $account->token_expires_at->translatedFormat(__('common.datetime_format'));
         }
 
         return $this->card('adm-customer-mp', 'bi-plug', __('platform.customers.detail.mp.title'),

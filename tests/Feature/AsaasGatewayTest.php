@@ -124,8 +124,7 @@ class AsaasGatewayTest extends TestCase
             'amount' => 20,
             'numbers' => [3, 7],
             'gateway' => AsaasGateway::KEY,
-            'mp_payment_id' => null,
-            'mp_status' => null,
+            'gateway_payment_id' => null,
             'gateway_status' => 'PENDING',
             'gateway_collector_id' => self::WALLET,
         ]);
@@ -225,7 +224,6 @@ class AsaasGatewayTest extends TestCase
         $this->assertSame(AsaasGateway::KEY, $payment->gateway);
         $this->assertSame('pay_created', $payment->gateway_payment_id);
         $this->assertSame(self::WALLET, $payment->gateway_collector_id);
-        $this->assertNull($payment->mp_payment_id);
 
         Http::assertSent(fn (Request $request) => $request->method() === 'POST' && str_ends_with($request->url(), '/customers')
             && $request['cpfCnpj'] === '52998224725' && $request['notificationDisabled'] === true);

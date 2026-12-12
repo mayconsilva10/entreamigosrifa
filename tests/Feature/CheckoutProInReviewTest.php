@@ -31,7 +31,7 @@ class CheckoutProInReviewTest extends TestCase
         parent::setUp();
         Http::preventStrayRequests();
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
         $this->buyer = Customer::factory()->create();
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7], Raffle::RESERVED, $this->buyer->id)
@@ -46,8 +46,8 @@ class CheckoutProInReviewTest extends TestCase
             'method' => NumberPayment::METHOD_CHECKOUT_PRO,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '701',
-            'mp_status' => 'in_process',
+            'gateway_payment_id' => '701',
+            'gateway_status' => 'in_process',
             'qr_code' => null,
             'checkout_url' => 'https://mp.test/checkout',
             'expires_at' => now()->subHours(3),
@@ -142,7 +142,7 @@ class CheckoutProInReviewTest extends TestCase
 
     public function test_newer_rejected_attempt_does_not_hide_a_card_in_review(): void
     {
-        $payment = $this->checkoutPro(['mp_status' => null, 'mp_payment_id' => null, 'expires_at' => now()->addHours(20)]);
+        $payment = $this->checkoutPro(['gateway_status' => null, 'gateway_payment_id' => null, 'expires_at' => now()->addHours(20)]);
         Http::fake([
             'api.mercadopago.com/v1/payments/search*' => Http::response(['results' => [
                 $this->attempt($payment, 702, 'rejected', 'cc_rejected_insufficient_amount'),
@@ -154,13 +154,13 @@ class CheckoutProInReviewTest extends TestCase
         $synced = app(NumberPaymentSync::class)->handleNotification($this->owner, '702');
 
         $this->assertSame(NumberPayment::STATUS_PENDING, $synced->status);
-        $this->assertSame('in_process', $synced->mp_status);
-        $this->assertSame('701', $synced->mp_payment_id);
+        $this->assertSame('in_process', $synced->gateway_status);
+        $this->assertSame('701', $synced->gateway_payment_id);
     }
 
     public function test_rejected_checkout_pro_is_checked_by_the_command_while_the_link_is_valid(): void
     {
-        $payment = $this->checkoutPro(['status' => NumberPayment::STATUS_REJECTED, 'mp_status' => 'rejected', 'expires_at' => now()->addHours(20)]);
+        $payment = $this->checkoutPro(['status' => NumberPayment::STATUS_REJECTED, 'gateway_status' => 'rejected', 'expires_at' => now()->addHours(20)]);
         Http::fake(['api.mercadopago.com/v1/payments/search*' => Http::response(['results' => [
             $this->attempt($payment, 702, 'approved', 'accredited'),
             $this->attempt($payment, 701, 'rejected'),
@@ -170,7 +170,7 @@ class CheckoutProInReviewTest extends TestCase
 
         $payment->refresh();
         $this->assertSame(NumberPayment::STATUS_APPROVED, $payment->status);
-        $this->assertSame('702', $payment->mp_payment_id);
+        $this->assertSame('702', $payment->gateway_payment_id);
         $this->assertSame(Raffle::UNAVAILABLE, $this->situation(3));
     }
 
@@ -182,7 +182,7 @@ class CheckoutProInReviewTest extends TestCase
             'method' => NumberPayment::METHOD_CHECKOUT_PRO,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '701',
+            'gateway_payment_id' => '701',
             'qr_code' => null,
         ]);
         Http::fake(['api.mercadopago.com/v1/payments/702' => Http::response($this->attempt($payment, 702, 'approved', 'accredited'))]);
@@ -190,7 +190,7 @@ class CheckoutProInReviewTest extends TestCase
         $synced = app(NumberPaymentSync::class)->handleNotification($this->owner, '702');
 
         $this->assertSame(NumberPayment::STATUS_APPROVED, $synced->status);
-        $this->assertSame('702', $synced->mp_payment_id);
+        $this->assertSame('702', $synced->gateway_payment_id);
         $this->assertSame(Raffle::UNAVAILABLE, $this->situation(3));
     }
 }

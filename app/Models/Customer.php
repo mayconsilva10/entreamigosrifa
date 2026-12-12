@@ -3,11 +3,14 @@
 namespace App\Models;
 
 use App\Notifications\CustomerResetPassword;
+use App\Services\Gateways\MercadoPagoGateway;
 use App\Support\Media;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
@@ -17,32 +20,22 @@ class Customer extends Authenticatable
 
     protected $fillable = [
         'email', 'name', 'photo', 'phone', 'locale', 'password', 'settings',
-        'mp_user_id', 'mp_access_token', 'mp_refresh_token', 'mp_public_key', 'mp_token_expires_at', 'mp_token_error_at',
     ];
 
-    protected $hidden = ['password', 'remember_token', 'mp_access_token', 'mp_refresh_token'];
+    protected $hidden = ['password', 'remember_token'];
 
-    /** Colunas mp_* espelhadas em gateway_accounts (escrita dupla até a etapa 6). */
-    public const MIRRORED_MERCADO_PAGO_ATTRIBUTES = [
-        'settings', 'mp_user_id', 'mp_access_token', 'mp_refresh_token', 'mp_public_key', 'mp_token_expires_at', 'mp_token_error_at',
-    ];
+    /**
+     * SQL sobre customers: conta Mercado Pago autorizada pelo OAuth. Os tokens são criptografados; token_expires_at só
+     * existe com o OAuth conectado (gravado na autorização/renovação e apagado ao desconectar).
+     */
+    public const MERCADO_PAGO_OAUTH_SQL = "EXISTS (SELECT 1 FROM gateway_accounts WHERE gateway_accounts.customer_id = customers.id AND gateway_accounts.gateway = 'mercadopago' AND gateway_accounts.token_expires_at IS NOT NULL)";
 
-    protected static function booted(): void
-    {
-        static::saved(function (Customer $customer): void {
-            if ($customer->isDirty(self::MIRRORED_MERCADO_PAGO_ATTRIBUTES)) {
-                GatewayAccount::mirrorMercadoPago($customer);
-            }
-        });
-    }
+    /** SQL sobre customers: desde quando o Mercado Pago recusa o token do dono (NULL = sem recusa). */
+    public const MERCADO_PAGO_TOKEN_ERROR_SQL = "(SELECT MIN(gateway_accounts.token_error_at) FROM gateway_accounts WHERE gateway_accounts.customer_id = customers.id AND gateway_accounts.gateway = 'mercadopago')";
 
     protected function casts(): array
     {
         return [
-            'mp_access_token' => 'encrypted',
-            'mp_refresh_token' => 'encrypted',
-            'mp_token_expires_at' => 'datetime',
-            'mp_token_error_at' => 'datetime',
             'blocked_at' => 'datetime',
             'last_login_at' => 'datetime',
         ];
@@ -77,10 +70,22 @@ class Customer extends Authenticatable
         $this->notify(new CustomerResetPassword($token));
     }
 
+    /** Conta do dono no Mercado Pago (OAuth e/ou Access Token colado); null = nunca conectou. */
+    public function mercadoPagoAccount(): HasOne
+    {
+        return $this->hasOne(GatewayAccount::class, 'customer_id')->where('gateway', MercadoPagoGateway::KEY);
+    }
+
     /** Conta Mercado Pago conectada pelo botão "Conectar" (OAuth). */
     public function hasMercadoPagoConnected(): bool
     {
-        return (string) $this->mp_access_token !== '';
+        return (string) $this->mercadoPagoAccount?->credential('access_token') !== '';
+    }
+
+    /** Access Token colado manualmente nas configurações (vazio sem token manual). */
+    public function mercadoPagoManualToken(): string
+    {
+        return (string) $this->mercadoPagoAccount?->credential('manual_access_token');
     }
 
     /**
@@ -89,34 +94,46 @@ class Customer extends Authenticatable
     public function mercadoPagoToken(): string
     {
         return $this->hasMercadoPagoConnected()
-            ? (string) $this->mp_access_token
-            : $this->settingsArray()['payments']['mercado_pago']['access_token'];
+            ? (string) $this->mercadoPagoAccount?->credential('access_token')
+            : $this->mercadoPagoManualToken();
+    }
+
+    /** Conta Mercado Pago (user_id) dona do token em uso; null quando ainda não é conhecida. */
+    public function mercadoPagoAccountId(): ?string
+    {
+        $userId = (string) $this->mercadoPagoAccount?->external_account_id;
+
+        return $userId !== '' ? $userId : null;
     }
 
     /** Remove a conexão OAuth (o token manual, se houver, continua valendo). */
     public function disconnectMercadoPago(): void
     {
-        $this->forceFill([
-            'mp_user_id' => null,
-            'mp_access_token' => null,
-            'mp_refresh_token' => null,
-            'mp_public_key' => null,
-            'mp_token_expires_at' => null,
-            'mp_token_error_at' => null,
-        ])->save();
+        GatewayAccount::saveMercadoPago($this, ['access_token' => null, 'refresh_token' => null], [
+            'external_account_id' => null,
+            'public_key' => null,
+            'token_expires_at' => null,
+            'token_error_at' => null,
+        ]);
+    }
+
+    /** Desde quando o Mercado Pago recusa o token do dono (null = sem recusa). */
+    public function mercadoPagoTokenErrorAt(): ?CarbonInterface
+    {
+        return $this->mercadoPagoAccount?->token_error_at;
     }
 
     /** O Mercado Pago recusou o token do dono (renovação negada ou 401): é preciso reconectar a conta. */
     public function hasMercadoPagoTokenError(): bool
     {
-        return $this->mp_token_error_at !== null;
+        return $this->mercadoPagoTokenErrorAt() !== null;
     }
 
     /** Marca o token como recusado (aviso em Configurações > Pagamentos), mantendo a primeira data. */
     public function markMercadoPagoTokenError(): void
     {
-        if ($this->mp_token_error_at === null) {
-            $this->forceFill(['mp_token_error_at' => now()])->save();
+        if ($this->mercadoPagoAccount !== null && ! $this->hasMercadoPagoTokenError()) {
+            GatewayAccount::saveMercadoPago($this, [], ['token_error_at' => now()]);
         }
     }
 
@@ -129,10 +146,6 @@ class Customer extends Authenticatable
 
         return [
             'payments' => [
-                'mercado_pago' => [
-                    'public_key' => (string) data_get($raw, 'payments.mercado_pago.public_key', ''),
-                    'access_token' => (string) data_get($raw, 'payments.mercado_pago.access_token', ''),
-                ],
                 'pix' => [
                     'type_key' => (string) data_get($raw, 'payments.pix.type_key', ''),
                     'pix_key' => (string) data_get($raw, 'payments.pix.pix_key', ''),

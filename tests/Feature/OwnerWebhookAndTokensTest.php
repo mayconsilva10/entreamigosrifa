@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Customer;
+use App\Models\GatewayAccount;
 use App\Models\NumberPayment;
 use App\Models\Raffle;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -32,7 +33,7 @@ class OwnerWebhookAndTokensTest extends TestCase
         $this->withoutVite();
         config(['services.mercadopago.client_id' => 'APP-1', 'services.mercadopago.client_secret' => 'SECRET']);
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_refresh_token' => 'TG-OLD', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago(['access_token' => 'OWNER-TOKEN', 'refresh_token' => 'TG-OLD'])->create();
         $this->buyer = Customer::factory()->create();
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7], Raffle::RESERVED, $this->buyer->id)
@@ -46,8 +47,8 @@ class OwnerWebhookAndTokensTest extends TestCase
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '555',
-            'mp_collector_id' => '123',
+            'gateway_payment_id' => '555',
+            'gateway_collector_id' => '123',
         ]);
     }
 
@@ -93,11 +94,11 @@ class OwnerWebhookAndTokensTest extends TestCase
         // Já processado: aprovado, números confirmados como pagos
         $payment = $this->pendingPayment([
             'status' => NumberPayment::STATUS_APPROVED,
-            'mp_status' => 'approved',
+            'gateway_status' => 'approved',
             'paid_at' => now()->subHour(),
         ]);
         $this->raffle->takenNumbers()->update(['situation' => Raffle::UNAVAILABLE]);
-        $before = $payment->fresh()->only(['status', 'mp_status', 'mp_status_detail', 'paid_at', 'updated_at', 'issue', 'issue_numbers', 'numbers']);
+        $before = $payment->fresh()->only(['status', 'gateway_status', 'gateway_status_detail', 'paid_at', 'updated_at', 'issue', 'issue_numbers', 'numbers']);
         $numbersBefore = $this->raffle->takenNumbers()->orderBy('number')->get(['number', 'situation', 'customer_id'])->toArray();
 
         Http::fake(['api.mercadopago.com/v1/payments/555' => Http::sequence()
@@ -112,7 +113,7 @@ class OwnerWebhookAndTokensTest extends TestCase
         $this->notify()->assertOk();
         $this->postJson('/webhooks/mercadopago/owner/'.$this->owner->id, ['type' => 'merchant_order', 'data' => ['id' => '9']])->assertOk();
 
-        $after = $payment->fresh()->only(['status', 'mp_status', 'mp_status_detail', 'paid_at', 'updated_at', 'issue', 'issue_numbers', 'numbers']);
+        $after = $payment->fresh()->only(['status', 'gateway_status', 'gateway_status_detail', 'paid_at', 'updated_at', 'issue', 'issue_numbers', 'numbers']);
         $this->assertEquals($before, $after);
         $this->assertSame(
             $numbersBefore,
@@ -153,7 +154,7 @@ class OwnerWebhookAndTokensTest extends TestCase
     public function test_owner_with_manual_token_does_not_need_a_signature(): void
     {
         config(['services.mercadopago.webhook_secret' => 'segredo']);
-        $manual = Customer::factory()->create(['settings' => json_encode(['payments' => ['mercado_pago' => ['access_token' => 'MANUAL']]])]);
+        $manual = Customer::factory()->withMercadoPago(['manual_access_token' => 'MANUAL'], [])->create();
         Http::fake(['api.mercadopago.com/v1/payments/555' => Http::response(['message' => 'not found'], 404)]);
 
         $this->notify($manual)->assertOk();
@@ -163,7 +164,7 @@ class OwnerWebhookAndTokensTest extends TestCase
 
     public function test_webhook_is_throttled_per_owner(): void
     {
-        $other = Customer::factory()->create(['mp_access_token' => 'OTHER']);
+        $other = Customer::factory()->withMercadoPago(['access_token' => 'OTHER'], [])->create();
 
         for ($i = 0; $i < 120; $i++) {
             $this->postJson('/webhooks/mercadopago/owner/'.$this->owner->id, ['type' => 'merchant_order'])->assertOk();
@@ -175,8 +176,8 @@ class OwnerWebhookAndTokensTest extends TestCase
 
     public function test_refresh_rejected_with_invalid_grant_flags_the_owner_without_stopping_the_others(): void
     {
-        $this->owner->update(['mp_token_expires_at' => now()->addDays(5)]);
-        $healthy = Customer::factory()->create(['mp_access_token' => 'OLD', 'mp_refresh_token' => 'TG-OK', 'mp_token_expires_at' => now()->addDays(5)]);
+        GatewayAccount::saveMercadoPago($this->owner, [], ['token_expires_at' => now()->addDays(5)]);
+        $healthy = Customer::factory()->withMercadoPago(['access_token' => 'OLD', 'refresh_token' => 'TG-OK'], ['token_expires_at' => now()->addDays(5)])->create();
         Http::fake(['api.mercadopago.com/oauth/token' => fn (HttpRequest $request) => $request['refresh_token'] === 'TG-OLD'
             ? Http::response(['error' => 'invalid_grant', 'message' => 'invalid refresh_token'], 400)
             : Http::response(['access_token' => 'NEW', 'refresh_token' => 'TG-NEW', 'expires_in' => 15552000])]);
@@ -184,8 +185,8 @@ class OwnerWebhookAndTokensTest extends TestCase
         $this->artisan('mercadopago:refresh-tokens')->assertFailed();
 
         $this->assertTrue($this->owner->fresh()->hasMercadoPagoTokenError());
-        $this->assertSame('OWNER-TOKEN', $this->owner->fresh()->mp_access_token);
-        $this->assertSame('NEW', $healthy->fresh()->mp_access_token);
+        $this->assertSame('OWNER-TOKEN', $this->owner->fresh()->mercadoPagoToken());
+        $this->assertSame('NEW', $healthy->fresh()->mercadoPagoToken());
         $this->assertFalse($healthy->fresh()->hasMercadoPagoTokenError());
 
         $this->actingAs($this->owner->fresh(), 'admin')
@@ -218,7 +219,7 @@ class OwnerWebhookAndTokensTest extends TestCase
             ->assertRedirect('/admin/customer/payment?status=mp_connected');
 
         $this->assertFalse($this->owner->fresh()->hasMercadoPagoTokenError());
-        $this->assertSame('APP_USR-NEW', $this->owner->fresh()->mp_access_token);
+        $this->assertSame('APP_USR-NEW', $this->owner->fresh()->mercadoPagoToken());
     }
 
     public function test_disconnect_syncs_pending_payments_and_asks_for_confirmation_while_one_can_still_be_paid(): void
@@ -272,8 +273,8 @@ class OwnerWebhookAndTokensTest extends TestCase
         Http::assertSent(fn (HttpRequest $request) => str_contains($request->url(), '/v1/payments/555')
             && $request->hasHeader('Authorization', 'Bearer OWNER-TOKEN'));
         $owner = $this->owner->fresh();
-        $this->assertSame('999', $owner->mp_user_id);
-        $this->assertSame('APP_USR-OTHER', $owner->mp_access_token);
+        $this->assertSame('999', $owner->mercadoPagoAccountId());
+        $this->assertSame('APP_USR-OTHER', $owner->mercadoPagoToken());
         $this->assertSame(NumberPayment::STATUS_PENDING, $payment->fresh()->status);
     }
 }

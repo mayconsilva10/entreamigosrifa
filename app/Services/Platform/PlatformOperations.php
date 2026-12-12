@@ -2,6 +2,7 @@
 
 namespace App\Services\Platform;
 
+use App\Services\Gateways\Platform\PlatformGateways;
 use App\Services\PlatformAudit;
 use App\Support\Heartbeat;
 use App\Support\PersonalData;
@@ -16,8 +17,8 @@ use Symfony\Component\Console\Output\BufferedOutput;
 use Throwable;
 
 /**
- * Tela Operação da gestão: heartbeat dos comandos agendados, failed_jobs (reenviar/apagar), credenciais do Mercado Pago
- * da plataforma (só sim/não), debug ligado em produção e últimos erros do laravel.log com tokens/e-mails mascarados.
+ * Tela Operação da gestão: heartbeat dos comandos agendados, failed_jobs (reenviar/apagar), gateway da taxa de liberação
+ * e credenciais do Mercado Pago (só sim/não), debug ligado em produção e últimos erros do laravel.log com tokens/e-mails mascarados.
  * Toda escrita (rodar comando, reenviar/apagar job) é auditada; nenhum segredo sai daqui.
  */
 class PlatformOperations
@@ -67,16 +68,17 @@ class PlatformOperations
     }
 
     /**
-     * Configuração sensível reduzida a sim/não (nunca o valor).
+     * Configuração sensível reduzida a sim/não (nunca o valor). platform_gateway = há gateway que cobra a taxa de
+     * liberação (conta ativa na gestão ou, sem ela, o token do Mercado Pago no .env como reserva).
      *
-     * @return array{mp_platform: bool, mp_oauth: bool, mp_webhook: bool, debug_in_production: bool, debug: bool, environment: string}
+     * @return array{platform_gateway: bool, mp_oauth: bool, mp_webhook: bool, debug_in_production: bool, debug: bool, environment: string}
      */
     public function checks(): array
     {
         $filled = fn (string $key): bool => trim((string) config('services.mercadopago.'.$key)) !== '';
 
         return [
-            'mp_platform' => $filled('access_token') && $filled('public_key'),
+            'platform_gateway' => app(PlatformGateways::class)->active() !== null,
             'mp_oauth' => $filled('client_id') && $filled('client_secret'),
             'mp_webhook' => $filled('webhook_secret'),
             'debug' => (bool) config('app.debug'),

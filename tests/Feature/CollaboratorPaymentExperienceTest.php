@@ -29,7 +29,7 @@ class CollaboratorPaymentExperienceTest extends TestCase
         Http::preventStrayRequests();
         $this->withoutVite();
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
         $this->buyer = Customer::factory()->create();
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7], Raffle::RESERVED, $this->buyer->id)
@@ -110,7 +110,7 @@ class CollaboratorPaymentExperienceTest extends TestCase
 
     public function test_checkout_pro_return_shows_review_state_for_in_process_payments(): void
     {
-        $this->payment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'mp_status' => 'in_process', 'qr_code' => null]);
+        $this->payment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'gateway_status' => 'in_process', 'qr_code' => null]);
 
         $this->actingAs($this->buyer, 'website')
             ->get('/checkoutFinish/moto?type_payment=mp')
@@ -232,7 +232,7 @@ class CollaboratorPaymentExperienceTest extends TestCase
         $this->actingAs($this->buyer, 'website')->getJson('/share/moto/mine')->assertOk()->assertJson(['pending_payment' => null]);
 
         $expired->update(['status' => NumberPayment::STATUS_EXPIRED]);
-        $this->payment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'mp_status' => 'in_process', 'qr_code' => null]);
+        $this->payment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'gateway_status' => 'in_process', 'qr_code' => null]);
 
         $this->actingAs($this->buyer, 'website')
             ->getJson('/share/moto/mine')
@@ -242,7 +242,7 @@ class CollaboratorPaymentExperienceTest extends TestCase
 
     public function test_my_numbers_syncs_a_stale_pending_pix_with_the_api(): void
     {
-        $payment = $this->payment(['checked_at' => null, 'mp_payment_id' => '555']);
+        $payment = $this->payment(['checked_at' => null, 'gateway_payment_id' => '555']);
         Http::fake(['api.mercadopago.com/v1/payments/555' => Http::response([
             'id' => 555, 'status' => 'approved', 'external_reference' => 'np:'.$payment->id,
             'transaction_amount' => 20, 'currency_id' => 'BRL', 'collector_id' => 123,

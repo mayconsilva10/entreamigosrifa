@@ -11,11 +11,12 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 /**
- * Banco genérico (etapa 2 de .claude/gateways): gateway_accounts, colunas gateway_* em number_payments,
- * cópia dos dados mp_* e escrita dupla até a etapa 6.
+ * Banco genérico (.claude/gateways): gateway_accounts, colunas gateway_* em number_payments, cópia dos dados mp_*
+ * (etapa 2) e remoção das colunas mp_* (etapa 6).
  */
 class GatewayAccountsTest extends TestCase
 {
@@ -23,14 +24,18 @@ class GatewayAccountsTest extends TestCase
 
     private const COPY_MIGRATION = 'migrations/2026_11_29_131156_add_gateway_columns_to_number_payments_table.php';
 
+    private const DROP_MIGRATION = 'migrations/2026_12_12_185330_drop_mercado_pago_columns.php';
+
     protected function setUp(): void
     {
         parent::setUp();
         Http::preventStrayRequests();
     }
 
-    public function test_migration_copies_customer_and_payment_mercado_pago_columns(): void
+    public function test_migrations_copy_customer_and_payment_mercado_pago_columns_and_then_drop_them(): void
     {
+        $drop = require database_path(self::DROP_MIGRATION);
+        $drop->down();
         $migration = require database_path(self::COPY_MIGRATION);
         $migration->down();
 
@@ -99,23 +104,46 @@ class GatewayAccountsTest extends TestCase
         $this->assertSame('PREF-1', $payment->gateway_reference_id);
         $this->assertSame('555', $payment->gateway_collector_id);
         $this->assertSame(['9002'], $payment->gateway_duplicate_payment_ids);
+
+        // A remoção completa o que faltar nas colunas novas e tira o token manual das configurações sem criptografia
+        DB::table('number_payments')->where('id', $paymentId)->update(['gateway_status' => null]);
+        DB::table('gateway_accounts')->where('id', $manualAccount->id)->delete();
+
+        $drop->up();
+
+        $this->assertFalse(Schema::hasColumn('customers', 'mp_user_id'));
+        $this->assertFalse(Schema::hasColumn('customers', 'mp_access_token'));
+        $this->assertFalse(Schema::hasColumn('number_payments', 'mp_payment_id'));
+        $this->assertFalse(Schema::hasColumn('number_payments', 'duplicate_mp_payment_ids'));
+        $this->assertSame('approved', $payment->fresh()->gateway_status);
+        $this->assertSame('9001', $payment->fresh()->gateway_payment_id);
+
+        $recreated = GatewayAccount::query()->where('customer_id', $manualOwner->id)->sole();
+        $this->assertSame('MANUAL-TOKEN', $recreated->credential('manual_access_token'));
+        $this->assertSame('777', $recreated->external_account_id);
+        $this->assertSame('MANUAL-TOKEN', $manualOwner->fresh()->mercadoPagoToken());
+        $this->assertStringNotContainsString('MANUAL-TOKEN', (string) DB::table('customers')->where('id', $manualOwner->id)->value('settings'));
+        $this->assertSame('OAUTH-TOKEN', $oauthOwner->fresh()->mercadoPagoToken());
     }
 
-    public function test_owner_mercado_pago_columns_are_mirrored_into_the_gateway_account(): void
+    public function test_mercado_pago_connection_lives_in_the_gateway_account(): void
     {
         $owner = Customer::factory()->create();
         $this->assertFalse($owner->gatewayAccounts()->exists());
+        $this->assertNull(GatewayAccount::saveMercadoPago($owner, ['access_token' => null]));
 
-        $owner->forceFill(['mp_user_id' => '123', 'mp_access_token' => 'OAUTH', 'mp_refresh_token' => 'REFRESH', 'mp_public_key' => 'PUB'])->save();
+        GatewayAccount::saveMercadoPago($owner, ['access_token' => 'OAUTH', 'refresh_token' => 'REFRESH'], ['external_account_id' => '123', 'public_key' => 'PUB']);
 
         $account = $owner->gatewayAccounts()->sole();
         $this->assertSame('123', $account->external_account_id);
         $this->assertSame('OAUTH', $account->credential('access_token'));
-        $this->assertTrue($account->hasCredentials());
         $this->assertTrue($account->is_active);
+        $this->assertTrue($owner->fresh()->hasMercadoPagoConnected());
+        $this->assertSame('123', $owner->fresh()->mercadoPagoAccountId());
 
         $owner->markMercadoPagoTokenError();
         $this->assertNotNull($account->fresh()->token_error_at);
+        $this->assertTrue($owner->fresh()->hasMercadoPagoTokenError());
 
         $owner->disconnectMercadoPago();
         $account->refresh();
@@ -125,62 +153,32 @@ class GatewayAccountsTest extends TestCase
         $this->assertFalse($account->is_active);
         $this->assertNull($account->token_error_at);
 
-        $owner->saveSettings(['payments' => ['mercado_pago' => ['access_token' => 'MANUAL', 'public_key' => 'PUB-MANUAL']]]);
+        GatewayAccount::saveMercadoPago($owner, ['manual_access_token' => 'MANUAL']);
         $account->refresh();
         $this->assertSame('MANUAL', $account->credential('manual_access_token'));
-        $this->assertSame('PUB-MANUAL', $account->public_key);
         $this->assertTrue($account->is_active);
+        $this->assertFalse($owner->fresh()->hasMercadoPagoConnected());
+        $this->assertSame('MANUAL', $owner->fresh()->mercadoPagoToken());
     }
 
-    public function test_legacy_mp_columns_are_written_into_the_gateway_columns(): void
+    public function test_new_payment_is_linked_to_the_owner_account_of_its_gateway(): void
     {
-        $owner = Customer::factory()->create(['mp_user_id' => '123', 'mp_access_token' => 'OAUTH']);
+        $owner = Customer::factory()->withMercadoPago()->create();
         $raffle = Raffle::factory()->create(['customer_id' => $owner->id]);
 
-        $payment = NumberPayment::factory()->create(['raffle_id' => $raffle->id, 'mp_payment_id' => '4321', 'mp_collector_id' => '123']);
+        $payment = NumberPayment::factory()->create(['raffle_id' => $raffle->id, 'gateway_payment_id' => '4321']);
 
         $this->assertSame(NumberPayment::DEFAULT_GATEWAY, $payment->fresh()->gateway);
         $this->assertSame($owner->gatewayAccounts()->value('id'), $payment->gateway_account_id);
-        $this->assertSame('4321', $payment->gateway_payment_id);
-        $this->assertSame('123', $payment->gateway_collector_id);
-
-        $payment->update(['mp_status' => 'approved', 'mp_status_detail' => 'accredited', 'mp_preference_id' => 'PREF']);
-        $payment->duplicate_mp_payment_ids = ['999'];
-        $payment->save();
-
-        $stored = $payment->fresh();
-        $this->assertSame('approved', $stored->gateway_status);
-        $this->assertSame('accredited', $stored->gateway_status_detail);
-        $this->assertSame('PREF', $stored->gateway_reference_id);
-        $this->assertSame(['999'], $stored->gateway_duplicate_payment_ids);
-    }
-
-    public function test_gateway_columns_are_written_back_into_mp_columns_only_for_mercado_pago(): void
-    {
-        $payment = NumberPayment::factory()->create(['mp_payment_id' => null]);
-        $payment->update(['gateway_payment_id' => '777', 'gateway_status' => 'pending', 'gateway_reference_id' => 'PREF-2']);
-
-        $stored = $payment->fresh();
-        $this->assertSame('777', $stored->mp_payment_id);
-        $this->assertSame('pending', $stored->mp_status);
-        $this->assertSame('PREF-2', $stored->mp_preference_id);
-
-        $other = NumberPayment::factory()->create(['mp_payment_id' => null, 'gateway' => 'outro']);
-        $other->update(['gateway_payment_id' => 'pay_1', 'gateway_status' => 'RECEIVED']);
-
-        $stored = $other->fresh();
-        $this->assertSame('pay_1', $stored->gateway_payment_id);
-        $this->assertNull($stored->mp_payment_id);
-        $this->assertNull($stored->mp_status);
     }
 
     public function test_gateway_payment_id_is_unique_per_gateway(): void
     {
-        NumberPayment::factory()->create(['mp_payment_id' => null, 'gateway' => 'outro', 'gateway_payment_id' => 'X1']);
-        NumberPayment::factory()->create(['mp_payment_id' => 'X1']);
+        NumberPayment::factory()->create(['gateway' => 'outro', 'gateway_payment_id' => 'X1']);
+        NumberPayment::factory()->create(['gateway_payment_id' => 'X1']);
 
         $this->expectException(QueryException::class);
 
-        NumberPayment::factory()->create(['mp_payment_id' => null, 'gateway' => 'outro', 'gateway_payment_id' => 'X1']);
+        NumberPayment::factory()->create(['gateway' => 'outro', 'gateway_payment_id' => 'X1']);
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Customer;
+use App\Models\GatewayAccount;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -74,13 +75,14 @@ final class MercadoPagoOAuth
      */
     public function refresh(Customer $owner): bool
     {
-        if ((string) $owner->mp_refresh_token === '') {
+        $refreshToken = (string) $owner->mercadoPagoAccount?->credential('refresh_token');
+        if ($refreshToken === '') {
             return false;
         }
 
         $result = $this->requestToken([
             'grant_type' => 'refresh_token',
-            'refresh_token' => $owner->mp_refresh_token,
+            'refresh_token' => $refreshToken,
         ]);
 
         if ($result['status'] === 401 || $result['error'] === 'invalid_grant') {
@@ -93,7 +95,7 @@ final class MercadoPagoOAuth
     }
 
     /**
-     * Grava os tokens no dono (e limpa o aviso de token recusado).
+     * Grava os tokens na conta mercadopago do dono (e limpa o aviso de token recusado).
      *
      * @param  array<string, mixed>  $data
      */
@@ -103,14 +105,23 @@ final class MercadoPagoOAuth
             return false;
         }
 
-        $owner->forceFill([
-            'mp_user_id' => isset($data['user_id']) ? (string) $data['user_id'] : $owner->mp_user_id,
-            'mp_access_token' => $data['access_token'],
-            'mp_refresh_token' => $data['refresh_token'] ?? $owner->mp_refresh_token,
-            'mp_public_key' => $data['public_key'] ?? $owner->mp_public_key,
-            'mp_token_expires_at' => now()->addSeconds((int) ($data['expires_in'] ?? 15552000)),
-            'mp_token_error_at' => null,
-        ])->save();
+        $credentials = ['access_token' => (string) $data['access_token']];
+        if (! empty($data['refresh_token'])) {
+            $credentials['refresh_token'] = (string) $data['refresh_token'];
+        }
+
+        $attributes = [
+            'token_expires_at' => now()->addSeconds((int) ($data['expires_in'] ?? 15552000)),
+            'token_error_at' => null,
+        ];
+        if (isset($data['user_id'])) {
+            $attributes['external_account_id'] = (string) $data['user_id'];
+        }
+        if (! empty($data['public_key'])) {
+            $attributes['public_key'] = (string) $data['public_key'];
+        }
+
+        GatewayAccount::saveMercadoPago($owner, $credentials, $attributes);
 
         return true;
     }

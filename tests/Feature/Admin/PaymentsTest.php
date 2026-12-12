@@ -5,6 +5,7 @@ namespace Tests\Feature\Admin;
 use App\Models\Customer;
 use App\Models\Raffle;
 use App\Models\Transaction;
+use App\Services\ReleaseFee;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
@@ -105,10 +106,12 @@ class PaymentsTest extends TestCase
         Http::fake([
             'api.mercadopago.com/v1/payments/search*' => Http::response(['results' => []]),
             'api.mercadopago.com/v1/payments' => Http::response([
+                'id' => 555,
+                'status' => 'pending',
                 'date_of_expiration' => now()->addDay()->toIso8601String(),
                 'point_of_interaction' => ['transaction_data' => ['qr_code' => 'PIX-COPIA-E-COLA', 'qr_code_base64' => 'QUJD']],
             ]),
-            'api.mercadopago.com/checkout/preferences' => Http::response(['id' => 'PREF-1']),
+            'api.mercadopago.com/checkout/preferences' => Http::response(['id' => 'PREF-1', 'init_point' => 'https://mp.test/checkout/PREF-1']),
             '*' => Http::response([], 200),
         ]);
         $raffle = Raffle::factory()->awaitingPayment()->create(['customer_id' => $this->owner->id, 'title' => 'Moto']);
@@ -125,7 +128,8 @@ class PaymentsTest extends TestCase
             ->assertSee('x-copy=', false)
             ->assertSee('Aguardando pagamento')
             ->assertSee('Já paguei, verificar')
-            ->assertSee('data-preference="PREF-1"', false)
+            ->assertSee('href="https://mp.test/checkout/PREF-1"', false)
+            ->assertSee('Pagar com Mercado Pago')
             ->assertDontSee('alert(', false);
 
         $this->actingAs($this->owner, 'admin')
@@ -137,10 +141,17 @@ class PaymentsTest extends TestCase
     public function test_checkout_status_approves_paid_raffle(): void
     {
         config(['services.mercadopago.access_token' => 'TEST-token']);
-        Http::fake(['api.mercadopago.com/v1/payments/search*' => Http::response([
-            'results' => [['id' => 777, 'status' => 'approved', 'transaction_details' => ['total_paid_amount' => 50]]],
-        ])]);
         $raffle = Raffle::factory()->awaitingPayment()->create(['customer_id' => $this->owner->id]);
+        Http::fake(['api.mercadopago.com/v1/payments/search*' => Http::response([
+            'results' => [[
+                'id' => 777,
+                'status' => 'approved',
+                'external_reference' => 'rl:'.$raffle->id,
+                'transaction_amount' => ReleaseFee::amount($raffle),
+                'currency_id' => 'BRL',
+                'transaction_details' => ['total_paid_amount' => 50],
+            ]],
+        ])]);
 
         $this->actingAs($this->owner, 'admin')
             ->getJson('/admin/'.$raffle->id.'/checkout/status')

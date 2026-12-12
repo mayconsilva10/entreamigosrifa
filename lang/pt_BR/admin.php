@@ -789,7 +789,8 @@ return [
     'checkout' => [
         'title' => 'Pagar liberação',
         'subtitle' => 'A rifa é publicada assim que o pagamento for confirmado.',
-        'not_configured' => 'Mercado Pago não configurado: defina MP_ACCESS_TOKEN e MP_PUBLIC_KEY no .env.',
+        'not_configured' => 'O pagamento da liberação está indisponível no momento. Tente mais tarde ou fale com o suporte.',
+        'below_minimum' => 'O valor a pagar (:amount) está abaixo do mínimo aceito por :gateway (:minimum). Fale com o suporte para liberar a rifa.',
         'summary' => [
             'title' => 'Resumo do pedido',
             'hint' => 'Tarifa da plataforma por número da rifa.',
@@ -804,7 +805,8 @@ return [
             'calc' => ':count números × :fee',
             'draw' => 'Sorteio em :date',
             'no_draw' => 'Data do sorteio a definir',
-            'secure' => 'Pagamento seguro processado pelo Mercado Pago.',
+            'secure' => 'Pagamento seguro processado por :gateway.',
+            'secure_plain' => 'Pagamento seguro.',
         ],
         'state' => [
             'label' => 'Situação',
@@ -841,15 +843,22 @@ return [
             'copy' => 'Copiar',
             'expires' => 'Válido até :time.',
             'unavailable' => 'Não foi possível gerar o Pix agora. Recarregue a página ou use o cartão.',
+            'unavailable_retry' => 'Não foi possível gerar o Pix agora. Recarregue a página em instantes.',
             'step1' => 'Abra o app do seu banco e escolha Pix.',
             'step2' => 'Leia o QR Code ou cole o código.',
             'step3' => 'Confirme: a rifa é liberada em instantes.',
         ],
         'card' => [
-            'title' => 'Cartão ou saldo Mercado Pago',
-            'hint' => 'Você conclui o pagamento no Mercado Pago.',
-            'button' => 'Pagar com Mercado Pago',
+            'title' => 'Cartão ou saldo :gateway',
+            'hint' => 'Você conclui o pagamento em :gateway.',
+            'button' => 'Pagar com :gateway',
             'unavailable' => 'Pagamento com cartão indisponível no momento.',
+        ],
+        'document' => [
+            'intro' => 'Para gerar o Pix, informe o CPF ou CNPJ de quem paga. Ele é usado só por :gateway para emitir a cobrança.',
+            'label' => 'CPF ou CNPJ',
+            'submit' => 'Gerar Pix',
+            'invalid' => 'CPF ou CNPJ inválido. Confira os números.',
         ],
     ],
 

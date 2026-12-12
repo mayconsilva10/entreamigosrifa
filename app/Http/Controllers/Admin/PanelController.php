@@ -6,8 +6,8 @@ use App\Http\Controllers\BasePanelController;
 use App\Models\Customer;
 use App\Models\PlatformSetting;
 use App\Models\Raffle;
-use App\Services\MercadoPago;
 use App\Services\Platform\CustomerImpersonation;
+use App\Services\ReleaseFee;
 use App\Support\AdminUi;
 use App\Support\GlobalNotice;
 use App\Support\LegacyView;
@@ -45,7 +45,7 @@ abstract class PanelController extends BasePanelController
 
         if ($awaiting->count() === 1) {
             $raffle = $awaiting->first();
-            $amount = Money::format(MercadoPago::releaseAmount($raffle), PlatformSetting::FEE_CURRENCY);
+            $amount = Money::format(ReleaseFee::amount($raffle), PlatformSetting::FEE_CURRENCY);
             $title = __('admin.raffles.release.title_one', ['title' => $raffle->title]);
             $text = __('admin.raffles.release.text_one', ['amount' => $amount]);
             $cta = __('admin.raffles.release.cta_one', ['amount' => $amount]);

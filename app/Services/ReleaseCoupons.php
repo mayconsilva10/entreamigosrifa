@@ -5,13 +5,14 @@ namespace App\Services;
 use App\Models\Coupon;
 use App\Models\Raffle;
 use App\Models\Transaction;
+use App\Services\Gateways\GatewayPaymentStatus;
 use App\Services\Platform\PlatformRaffleActions;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Cupom de desconto aplicado pelo dono na tela de pagamento da liberação (/admin/{id}/checkout).
  * O limite de usos é conferido com o cupom travado (lockForUpdate), para dois donos não passarem do limite ao mesmo tempo.
- * Quando o desconto cobre toda a tarifa, a rifa é liberada sem passar pelo Mercado Pago (transação manual "coupon").
+ * Quando o desconto cobre toda a tarifa, a rifa é liberada sem passar por gateway (transação manual "coupon").
  */
 class ReleaseCoupons
 {
@@ -62,7 +63,7 @@ class ReleaseCoupons
             $coupon = $raffle->usableCoupon();
 
             if ($raffle->status !== Raffle::STATUS_AWAITING_PAYMENT || $raffle->isSuspended() || $coupon === null
-                || MercadoPago::releaseAmount($raffle) > 0) {
+                || ReleaseFee::amount($raffle) > 0) {
                 return false;
             }
 
@@ -70,6 +71,7 @@ class ReleaseCoupons
                 'raffle_id' => $raffle->id,
                 'gateway' => PlatformRaffleActions::GATEWAY_MANUAL,
                 'status' => 'approved',
+                'gateway_status' => GatewayPaymentStatus::Approved->value,
                 'gateway_reference' => 'coupon-'.$raffle->id.'-'.$coupon->id,
                 'payload' => json_encode([
                     'manual' => true,
@@ -77,7 +79,7 @@ class ReleaseCoupons
                     'transaction_amount' => 0,
                     'coupon_id' => $coupon->id,
                     'coupon_code' => $coupon->code,
-                    'fee' => MercadoPago::releaseFeeBeforeDiscount($raffle),
+                    'fee' => ReleaseFee::beforeDiscount($raffle),
                 ], JSON_UNESCAPED_UNICODE),
             ]);
 

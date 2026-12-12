@@ -7,11 +7,11 @@ use App\Models\PlatformSetting;
 use App\Models\Raffle;
 use App\Models\Transaction;
 use App\Services\AdminPaymentHistory;
-use App\Services\MercadoPago;
 use App\Services\Platform\PlatformFinance;
 use App\Services\Platform\PlatformFinanceActions;
 use App\Services\Platform\PlatformRaffleActions;
 use App\Services\PlatformAudit;
+use App\Services\ReleaseFee;
 use App\Support\AdminUi;
 use App\Support\LegacyView;
 use App\Support\Money;
@@ -25,7 +25,8 @@ use Throwable;
 
 /**
  * Financeiro da gestão: tarifas de liberação (receita da plataforma). Lista com período/situação/gateway/busca e totais,
- * detalhe com o payload resumido (nunca o JSON cru), conferência no Mercado Pago, estorno manual e CSV do filtro.
+ * detalhe com o payload resumido (nunca o JSON cru), conferência e estorno no gateway em que a tarifa foi cobrada
+ * (conta salva na gestão, não o gateway ativo), estorno manual das liberações manuais e CSV do filtro.
  */
 class FinanceController extends PlatformController
 {
@@ -122,14 +123,21 @@ class FinanceController extends PlatformController
     {
         $model = $this->transaction($transaction);
 
-        if (! PlatformFinance::isMercadoPago($model) || (string) $model->gateway_reference === '') {
+        if ($actions->gatewayFor($model) === null) {
             return $this->back($model, 'danger', __('platform.finance.flash.not_checkable'));
         }
 
         $result = $actions->check($model);
-        $type = in_array($result, [PlatformFinanceActions::CHECK_UNAVAILABLE, PlatformFinanceActions::CHECK_MISMATCH], true) ? 'danger' : 'success';
+        $gateway = PlatformFinance::gatewayLabel($model);
 
-        return $this->back($model, $type, __('platform.finance.flash.check_'.$result, ['status' => (string) $model->fresh()?->status]));
+        if ($result === PlatformFinanceActions::NOT_CONNECTED) {
+            return $this->back($model, 'danger', __('platform.finance.flash.not_connected', ['gateway' => $gateway]));
+        }
+
+        $failed = [PlatformFinanceActions::CHECK_UNAVAILABLE, PlatformFinanceActions::CHECK_NOT_FOUND, PlatformFinanceActions::CHECK_MISMATCH, PlatformFinanceActions::CHECK_APPROVED_NOT_COVERING];
+        $type = in_array($result, $failed, true) ? 'danger' : 'success';
+
+        return $this->back($model, $type, __('platform.finance.flash.check_'.$result, ['status' => (string) $model->fresh()?->status, 'gateway' => $gateway]));
     }
 
     public function refund(Request $request, int $transaction, PlatformFinanceActions $actions): RedirectResponse
@@ -145,9 +153,15 @@ class FinanceController extends PlatformController
             return $this->back($model, 'danger', __('platform.raffles.flash.reason_required'));
         }
 
-        $actions->refund($model, $reason);
+        $result = $actions->refund($model, $reason);
+        $gateway = PlatformFinance::gatewayLabel($model);
 
-        return $this->back($model, 'success', __('platform.finance.flash.refunded'));
+        return match ($result) {
+            PlatformFinanceActions::REFUND_MARKED => $this->back($model, 'success', __('platform.finance.flash.refunded')),
+            PlatformFinanceActions::REFUND_DONE, PlatformFinanceActions::REFUND_ALREADY => $this->back($model, 'success', __('platform.finance.flash.refund_'.$result, ['gateway' => $gateway])),
+            PlatformFinanceActions::NOT_CONNECTED => $this->back($model, 'danger', __('platform.finance.flash.not_connected', ['gateway' => $gateway])),
+            default => $this->back($model, 'danger', __('platform.finance.flash.refund_'.$result, ['gateway' => $gateway])),
+        };
     }
 
     /** CSV do filtro atual (stream em lotes, cabeçalho traduzido, valores com ponto decimal). */
@@ -223,15 +237,6 @@ class FinanceController extends PlatformController
         return AdminUi::badge(self::BADGES[$group], __('platform.finance.status.'.$group));
     }
 
-    private function gatewayLabel(Transaction $transaction): string
-    {
-        return match (true) {
-            PlatformFinance::isMercadoPago($transaction) => __('platform.finance.gateways.mercadopago'),
-            $transaction->gateway === PlatformRaffleActions::GATEWAY_MANUAL => __('platform.finance.gateways.manual'),
-            default => (string) ($transaction->gateway ?: '—'),
-        };
-    }
-
     /** @param  array<string, array{amount: float, count: int}>  $totals */
     private function totalsKpis(array $totals): string
     {
@@ -273,10 +278,11 @@ class FinanceController extends PlatformController
                 .'<span class="adm-chip__count'.$tone.'">'.AdminUi::integer($result['counts'][$key]).'</span></a>';
         }
 
+        $finance = app(PlatformFinance::class);
         $gateways = '<option value="">'.e(__('platform.finance.toolbar.gateway_all')).'</option>';
-        foreach (PlatformFinance::GATEWAYS as $gateway) {
-            $gateways .= '<option value="'.$gateway.'"'.($result['filters']['gateway'] === $gateway ? ' selected' : '').'>'
-                .e(__('platform.finance.gateways.'.$gateway)).'</option>';
+        foreach ($finance->gatewayFilters() as $gateway) {
+            $gateways .= '<option value="'.e($gateway).'"'.($result['filters']['gateway'] === $gateway ? ' selected' : '').'>'
+                .e($finance->filterLabel($gateway)).'</option>';
         }
 
         return LegacyView::render('platform/modules/finance/toolbar', [
@@ -303,7 +309,7 @@ class FinanceController extends PlatformController
             .'<td data-label="'.e(__('platform.finance.table.raffle')).'">'
             .($raffle ? '<a href="'.e(route('platform.raffles.show', $raffle->id)).'">'.self::text($raffle->title).'</a>' : e(__('platform.finance.detail.raffle_deleted')))
             .($owner ? '<span class="adm-cell-sub">'.self::text($owner->name).($email !== '' ? ' · '.e($email) : '').'</span>' : '').'</td>'
-            .'<td data-label="'.e(__('platform.finance.table.gateway')).'">'.e($this->gatewayLabel($transaction))
+            .'<td data-label="'.e(__('platform.finance.table.gateway')).'">'.e(PlatformFinance::gatewayLabel($transaction))
             .'<span class="adm-cell-sub adm-num">'.e((string) $transaction->gateway_reference).'</span></td>'
             .'<td data-label="'.e(__('platform.finance.table.status')).'">'.$this->badge($transaction).'</td>'
             .'<td class="is-num" data-label="'.e(__('platform.finance.table.amount')).'">'.e(Money::format(AdminPaymentHistory::amount($transaction), PlatformSetting::FEE_CURRENCY)).'</td>';
@@ -349,7 +355,7 @@ class FinanceController extends PlatformController
 
         $items = [
             'status' => $this->badge($transaction).' <span class="adm-cell-sub adm-num">'.e((string) ($transaction->status ?: '—')).'</span>',
-            'gateway' => e($this->gatewayLabel($transaction)),
+            'gateway' => e(PlatformFinance::gatewayLabel($transaction)),
             'reference' => '<span class="adm-num">'.e((string) ($transaction->gateway_reference ?: '—')).'</span>',
             'method' => e($methodLabel),
             'amount' => e(Money::format(AdminPaymentHistory::amount($transaction), PlatformSetting::FEE_CURRENCY)),
@@ -370,8 +376,9 @@ class FinanceController extends PlatformController
             $items['reason'] = self::text(data_get($payload, 'reason'));
         }
 
-        if (is_string(data_get($payload, 'refunded_manually.reason'))) {
-            $items['refund_reason'] = self::text(data_get($payload, 'refunded_manually.reason'));
+        $refundReason = data_get($payload, 'refund.reason') ?? data_get($payload, 'refunded_manually.reason');
+        if (is_string($refundReason)) {
+            $items['refund_reason'] = self::text($refundReason);
         }
 
         return $this->definitionList($items);
@@ -393,7 +400,7 @@ class FinanceController extends PlatformController
             'raffle_status' => $raffle->isSuspended() ? $status.' '.AdminUi::badge('suspended') : $status,
             'owner' => $owner ? '<a href="'.e(route('platform.customers.show', $owner->id)).'">'.self::text($owner->name).'</a>'
                 .'<span class="adm-cell-sub">'.e((string) $owner->email).'</span>' : '—',
-            'current_fee' => e(Money::format(MercadoPago::releaseAmount($raffle), PlatformSetting::FEE_CURRENCY)),
+            'current_fee' => e(Money::format(ReleaseFee::amount($raffle), PlatformSetting::FEE_CURRENCY)),
         ]);
     }
 
@@ -430,20 +437,38 @@ class FinanceController extends PlatformController
             : '<ol class="adm-timeline">'.$items.'</ol>');
     }
 
-    /** Conferir no Mercado Pago (tarifa do MP com id) e estornar (aprovada), só com finance.manage. */
+    /**
+     * Conferir no gateway da tarifa (cobrada num gateway do registro, com id) e estornar (aprovada: no gateway ou, na
+     * liberação manual, só marcar), só com finance.manage.
+     */
     private function manageSection(Transaction $transaction): string
     {
         if (Gate::denies('platform.finance.manage')) {
             return '';
         }
 
+        $inGateway = app(PlatformFinanceActions::class)->gatewayFor($transaction) !== null;
+        $label = ['gateway' => PlatformFinance::gatewayLabel($transaction)];
+
         $forms = '';
-        if (PlatformFinance::isMercadoPago($transaction) && (string) $transaction->gateway_reference !== '') {
-            $forms .= LegacyView::render('platform/modules/finance/actions/check', ['action' => e(route('platform.finance.check', $transaction->id))]);
+        if ($inGateway) {
+            $forms .= LegacyView::render('platform/modules/finance/actions/check', [
+                'action' => e(route('platform.finance.check', $transaction->id)),
+                'hint' => e(__('platform.finance.check.hint', $label)),
+                'submit' => e(__('platform.finance.check.submit', $label)),
+            ]);
         }
 
         if (PlatformFinance::group($transaction->status) === 'approved') {
-            $forms .= LegacyView::render('platform/modules/finance/actions/refund', ['action' => e(route('platform.finance.refund', $transaction->id))]);
+            $texts = $transaction->gatewayKey() !== null ? 'platform.finance.refund.gateway.' : 'platform.finance.refund.';
+            $forms .= LegacyView::render('platform/modules/finance/actions/refund', [
+                'action' => e(route('platform.finance.refund', $transaction->id)),
+                'title' => e(__($texts.'title', $label)),
+                'hint' => e(__($texts.'hint', $label)),
+                'submit' => e(__($texts.'submit', $label)),
+                'confirm_title' => e(__($texts.'confirm_title', $label)),
+                'confirm_text' => e(__($texts.'confirm_text', $label)),
+            ]);
         }
 
         return $forms === '' ? '' : $this->card('adm-finance-actions', 'bi-shield-lock', __('platform.raffles.detail.manage.title'), '<div class="adm-actions-list">'.$forms.'</div>');

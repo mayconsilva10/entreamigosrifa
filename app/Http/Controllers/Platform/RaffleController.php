@@ -7,12 +7,12 @@ use App\Models\PlatformAuditLog;
 use App\Models\PlatformSetting;
 use App\Models\Raffle;
 use App\Models\Transaction;
-use App\Services\MercadoPago;
 use App\Services\Platform\CustomerImpersonation;
 use App\Services\Platform\PlatformRaffleActions;
 use App\Services\Platform\PlatformRaffleDetail;
 use App\Services\Platform\PlatformRaffleList;
 use App\Services\PlatformAudit;
+use App\Services\ReleaseFee;
 use App\Support\AdminUi;
 use App\Support\LegacyView;
 use App\Support\Money;
@@ -625,7 +625,7 @@ class RaffleController extends PlatformController
         if (Gate::allows('platform.finance.manage') && $raffle->status === Raffle::STATUS_AWAITING_PAYMENT) {
             $forms .= LegacyView::render('platform/modules/raffles/actions/release', [
                 'action' => e(route('platform.raffles.release', $raffle->id)),
-                'fee' => e(Money::format(MercadoPago::releaseAmount($raffle), PlatformSetting::FEE_CURRENCY)),
+                'fee' => e(Money::format(ReleaseFee::amount($raffle), PlatformSetting::FEE_CURRENCY)),
             ]);
         }
 

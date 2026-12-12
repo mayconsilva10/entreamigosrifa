@@ -5,7 +5,6 @@ namespace App\Http\Controllers\Admin;
 use App\Models\Customer;
 use App\Models\NumberPayment;
 use App\Services\Gateways\MercadoPagoGateway;
-use App\Services\MercadoPago;
 use App\Services\MercadoPagoOAuth;
 use App\Services\NumberPaymentSync;
 use Illuminate\Http\RedirectResponse;
@@ -51,7 +50,7 @@ class MercadoPagoConnectController extends PanelController
         }
 
         $owner = $this->customer();
-        $previousAccount = (string) $owner->mp_user_id;
+        $previousAccount = (string) $owner->mercadoPagoAccountId();
         $newAccount = (string) ($data['user_id'] ?? '');
         $changedAccount = $owner->hasMercadoPagoConnected() && $previousAccount !== '' && $newAccount !== $previousAccount;
 
@@ -75,7 +74,7 @@ class MercadoPagoConnectController extends PanelController
             ->where('gateway', MercadoPagoGateway::KEY)
             ->whereNull('gateway_collector_id')
             ->whereHas('raffle', fn ($raffle) => $raffle->where('customer_id', $owner->id))
-            ->update(['mp_collector_id' => $account, 'gateway_collector_id' => $account]);
+            ->update(['gateway_collector_id' => $account]);
     }
 
     /**
@@ -95,7 +94,7 @@ class MercadoPagoConnectController extends PanelController
         if ($owner->hasMercadoPagoConnected()) {
             $gateway->disconnect();
         } else {
-            $this->forgetManualToken($owner);
+            $gateway->forgetManualToken();
         }
 
         return redirect(self::SETTINGS_URL.'?status=mp_disconnected');
@@ -112,35 +111,29 @@ class MercadoPagoConnectController extends PanelController
             return redirect(self::SETTINGS_URL.'?status=mp_token_invalid');
         }
 
-        $accountId = MercadoPago::forToken($token)->currentUserId();
-        if ($accountId === null) {
+        $owner = $this->customer();
+        $previousAccount = (string) $owner->mercadoPagoAccountId();
+        $gateway = new MercadoPagoGateway($owner);
+
+        if (! $gateway->connectWithApiKey($token)) {
             return redirect(self::SETTINGS_URL.'?status=mp_token_invalid');
         }
 
-        $owner = $this->customer();
-        if (! $owner->hasMercadoPagoConnected()) {
-            $previousAccount = (string) $owner->mp_user_id;
-            if ($previousAccount !== '' && $previousAccount !== $accountId) {
-                $this->stampPendingAccount($owner, $previousAccount);
-            }
-            $owner->mp_user_id = $accountId;
-            $owner->mp_token_error_at = null;
-        }
-
-        $settings = $owner->settingsArray();
-        $settings['payments']['mercado_pago']['access_token'] = $token;
-        $owner->saveSettings($settings);
+        $this->stampChangedAccount($owner, $previousAccount);
 
         return redirect(self::SETTINGS_URL.'?status=mp_token_connected');
     }
 
-    /** Remove o Access Token colado (sem OAuth): o Mercado Pago deixa de cobrar os novos pagamentos. */
-    private function forgetManualToken(Customer $owner): void
+    /**
+     * Token manual de outra conta (sem OAuth): os pendentes sem conta registrada foram gerados na conta anterior e
+     * passam a pedir conferência manual.
+     */
+    private function stampChangedAccount(Customer $owner, string $previousAccount): void
     {
-        $settings = $owner->settingsArray();
-        $settings['payments']['mercado_pago']['access_token'] = '';
-        $owner->mp_user_id = null;
-        $owner->mp_token_error_at = null;
-        $owner->saveSettings($settings);
+        $currentAccount = (string) $owner->mercadoPagoAccountId();
+
+        if (! $owner->hasMercadoPagoConnected() && $previousAccount !== '' && $currentAccount !== $previousAccount) {
+            $this->stampPendingAccount($owner, $previousAccount);
+        }
     }
 }

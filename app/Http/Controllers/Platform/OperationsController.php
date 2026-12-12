@@ -141,13 +141,13 @@ class OperationsController extends PlatformController
 
         $checks = $this->operations->checks();
         $yesNo = fn (bool $value): string => __($value ? 'platform.operations.credentials.yes' : 'platform.operations.credentials.no');
-        $problems += $checks['mp_platform'] ? 0 : 1;
+        $problems += $checks['platform_gateway'] ? 0 : 1;
         $items .= $this->item(
-            $checks['mp_platform'] ? 'ok' : 'danger',
-            $checks['mp_platform'] ? 'bi-shield-lock' : 'bi-shield-exclamation',
-            __($checks['mp_platform'] ? 'platform.operations.credentials.configured' : 'platform.operations.credentials.missing'),
+            $checks['platform_gateway'] ? 'ok' : 'danger',
+            $checks['platform_gateway'] ? 'bi-shield-lock' : 'bi-shield-exclamation',
+            __($checks['platform_gateway'] ? 'platform.operations.credentials.configured' : 'platform.operations.credentials.missing'),
             e(__('platform.operations.credentials.text', [
-                'platform' => $yesNo($checks['mp_platform']),
+                'platform' => $yesNo($checks['platform_gateway']),
                 'oauth' => $yesNo($checks['mp_oauth']),
                 'webhook' => $yesNo($checks['mp_webhook']),
             ])),

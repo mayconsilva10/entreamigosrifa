@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\Platform;
 
 use App\Models\PlatformAuditLog;
+use App\Models\PlatformGatewayAccount;
 use App\Models\PlatformSetting;
+use App\Services\Platform\PlatformGatewaySettings;
 use App\Services\Platform\PlatformSettingsActions;
 use App\Support\AdminUi;
 use App\Support\LegacyView;
@@ -16,8 +18,8 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 
 /**
- * Configurações da plataforma (só Owner): tarifa de liberação com simulador ao vivo, link de suporte, validade do Pix
- * e aviso global do /admin e do site. Cada seção salva separada e auditada (settings.updated); o histórico vem da auditoria.
+ * Configurações da plataforma (só Owner): recebimento da taxa (gateways da plataforma), tarifa de liberação com simulador
+ * ao vivo, link de suporte, validade do Pix e aviso global do /admin e do site. Cada seção salva separada e auditada (settings.updated); o histórico vem da auditoria.
  */
 class SettingsController extends PlatformController
 {
@@ -28,7 +30,7 @@ class SettingsController extends PlatformController
 
     private const HISTORY_LIMIT = 20;
 
-    public function __construct(private PlatformSettingsActions $actions) {}
+    public function __construct(private PlatformSettingsActions $actions, private PlatformGatewaySettings $gatewaySettings) {}
 
     public function index(): string
     {
@@ -42,6 +44,7 @@ class SettingsController extends PlatformController
                 'subtitle' => '<p class="adm-page-header__subtitle">'.e(__('platform.settings.subtitle')).'</p>',
                 'actions' => '',
             ]),
+            'gateways' => $this->gatewaysSection(),
             'fees' => $this->feesSection($value),
             'general' => $this->generalSection($value),
             'notice' => $this->noticeSection($value),
@@ -125,6 +128,174 @@ class SettingsController extends PlatformController
             'link' => '',
             'body' => $body,
         ]);
+    }
+
+    /**
+     * Recebimento da plataforma: situação geral (ativo, reserva do .env ou nenhum), seletor do ativo e um card por
+     * gateway do registro (config rifa.platform_gateways), gerado a partir das credenciais que cada um pede.
+     */
+    private function gatewaysSection(): string
+    {
+        $cards = $this->gatewaySettings->overview();
+        $activeKey = $this->gatewaySettings->activeKey();
+        $labels = array_column($cards, 'label', 'key');
+
+        if ($activeKey !== null && ! $this->gatewaySettings->hasActiveAccount()) {
+            $status = $this->notice('pending', 'bi-info-circle-fill', __('platform.settings.gateways.status.env_fallback'));
+        } elseif ($activeKey !== null) {
+            $status = $this->notice('paid', 'bi-check-circle-fill', __('platform.settings.gateways.status.active', ['gateway' => $labels[$activeKey] ?? $activeKey]));
+        } else {
+            $status = $this->notice('danger', 'bi-exclamation-octagon-fill', __('platform.settings.gateways.status.none'));
+        }
+
+        $options = '';
+        foreach ($cards as $card) {
+            if ($card['connected']) {
+                $options .= '<option value="'.e($card['key']).'"'.($card['key'] === $activeKey ? ' selected' : '').'>'.e($card['label']).'</option>';
+            }
+        }
+
+        $selector = $options === '' ? '' : LegacyView::render('platform/modules/settings/gateway_active', [
+            'action' => e(route('platform.settings.gateways.activate')),
+            'options' => $options,
+            'current' => e((string) $activeKey),
+            'confirm_text' => e(__('platform.settings.gateways.active.confirm_text', [
+                'previous' => $activeKey !== null ? ($labels[$activeKey] ?? $activeKey) : __('platform.settings.gateways.active.none'),
+            ])),
+        ]);
+
+        $body = LegacyView::render('platform/modules/settings/gateways', [
+            'status' => $status,
+            'selector' => $selector,
+            'cards' => implode('', array_map(fn (array $card): string => $this->gatewayCard($card), $cards)),
+        ]);
+
+        return $this->card('adm-settings-gateways', 'bi-wallet2', __('platform.settings.gateways.title'), $body);
+    }
+
+    /**
+     * @param  array{key: string, label: string, fields: array<string, bool>, manages_webhook: bool, supports_checkout: bool,
+     *     minimum: float, account: PlatformGatewayAccount|null, connected: bool, active: bool, env_fallback: bool}  $card
+     */
+    private function gatewayCard(array $card): string
+    {
+        $key = $card['key'];
+        $account = $card['account'];
+        $connected = $card['connected'];
+        $main = (string) array_key_first($card['fields']);
+
+        $badge = match (true) {
+            $card['active'] => AdminUi::badge('paid', __('platform.settings.gateways.badges.active')),
+            $connected => AdminUi::badge('available', __('platform.settings.gateways.badges.connected')),
+            $card['env_fallback'] => AdminUi::badge('pending', __('platform.settings.gateways.badges.env')),
+            default => AdminUi::badge('expired', __('platform.settings.gateways.badges.disconnected')),
+        };
+
+        $facts = $this->fact(__('platform.settings.gateways.facts.methods'), __($card['supports_checkout']
+            ? 'platform.settings.gateways.facts.pix_card' : 'platform.settings.gateways.facts.pix_only'));
+        if ($card['minimum'] > 0) {
+            $facts .= $this->fact(__('platform.settings.gateways.facts.minimum'), '<span class="adm-num">'.e(Money::format($card['minimum'], PlatformSetting::FEE_CURRENCY)).'</span>', false);
+        }
+
+        if ($connected && $account !== null) {
+            $facts .= $this->fact(__('platform.settings.gateways.facts.account'), '<span class="adm-num">'.self::text((string) $account->external_account_id).'</span>', false)
+                .$this->fact(__('platform.settings.gateways.facts.key'), e(__('platform.settings.gateways.facts.key_suffix', ['suffix' => $account->credentialSuffix($main)])))
+                .$this->fact(__('platform.settings.gateways.facts.connected_at'), self::text(self::datetime($account->updated_at)
+                    .($account->connectedBy !== null ? ' · '.$account->connectedBy->name : '')), false);
+        }
+
+        $fields = '';
+        foreach ($card['fields'] as $field => $required) {
+            $id = 'adm-pgw-'.$key.'-'.$field;
+            $hint = ! $required && $connected && $account?->credential($field) !== ''
+                ? __('platform.settings.gateways.keep_blank', ['suffix' => $account->credentialSuffix($field)])
+                : self::translated('platform.settings.gateways.hints.'.$key.'.'.$field);
+
+            $fields .= '<div class="adm-field">'
+                .'<label class="adm-label" for="'.e($id).'">'.e(self::translated('platform.settings.gateways.fields.'.$field, $field))
+                .($required ? '' : ' <span class="adm-hint">('.e(__('platform.settings.gateways.optional')).')</span>').'</label>'
+                .'<input class="adm-input adm-num" type="password" name="'.e($field).'" id="'.e($id).'" maxlength="'.PlatformGatewaySettings::CREDENTIAL_MAX.'"'
+                .' autocomplete="new-password" spellcheck="false"'.($required ? ' required' : '').($hint !== '' ? ' aria-describedby="'.e($id).'-hint"' : '').'>'
+                .($hint !== '' ? '<span class="adm-hint" id="'.e($id).'-hint">'.e($hint).'</span>' : '')
+                .'</div>';
+        }
+
+        $connectHint = self::translated('platform.settings.gateways.help.'.$key);
+        if ($card['active']) {
+            $connectHint = trim($connectHint.' '.__('platform.settings.gateways.replace_active'));
+        }
+
+        $actions = '';
+        if ($account !== null) {
+            $actions = LegacyView::render('platform/modules/settings/gateway_actions', [
+                'test_action' => e(route('platform.settings.gateways.test', ['gateway' => $key])),
+                'disconnect' => $card['active']
+                    ? '<span class="adm-hint">'.e(__('platform.settings.gateways.disconnect.active_hint')).'</span>'
+                    : LegacyView::render('platform/modules/settings/gateway_disconnect', [
+                        'action' => e(route('platform.settings.gateways.disconnect', ['gateway' => $key])),
+                    ]),
+            ]);
+        }
+
+        return LegacyView::render('platform/modules/settings/gateway_card', [
+            'key' => e($key),
+            'label' => e($card['label']),
+            'badge' => $badge,
+            'facts' => $facts,
+            'webhook' => $this->gatewayWebhook($card),
+            'fields' => $fields,
+            'connect_hint' => $connectHint === '' ? '' : '<p class="adm-hint">'.e($connectHint).'</p>',
+            'connect_action' => e(route('platform.settings.gateways.connect', ['gateway' => $key])),
+            'connect_label' => e(__($account !== null ? 'platform.settings.gateways.reconnect' : 'platform.settings.gateways.connect')),
+            'actions' => $actions,
+        ]);
+    }
+
+    /**
+     * Webhook do gateway: criado pela API ao conectar (mostra se ficou configurado) ou URL para colar no painel dele.
+     *
+     * @param  array{key: string, manages_webhook: bool, account: PlatformGatewayAccount|null, connected: bool}  $card
+     */
+    private function gatewayWebhook(array $card): string
+    {
+        $url = route('webhooks.gateway.platform', ['gateway' => $card['key']]);
+        $https = str_starts_with($url, 'https://');
+
+        if ($card['manages_webhook']) {
+            if (! $card['connected']) {
+                return '';
+            }
+
+            return $card['account']?->credential('webhook_id') !== ''
+                ? $this->notice('paid', 'bi-broadcast', __('platform.settings.gateways.webhook.managed_ok'))
+                : $this->notice('pending', 'bi-exclamation-triangle-fill', __($https
+                    ? 'platform.settings.gateways.webhook.managed_failed' : 'platform.settings.gateways.webhook.no_https'));
+        }
+
+        return '<div class="adm-field">'
+            .'<span class="adm-label">'.e(__('platform.settings.gateways.webhook.url')).'</span>'
+            .'<code class="adm-pgw__url adm-num">'.self::text($url).'</code>'
+            .'<span class="adm-hint">'.e(__($https ? 'platform.settings.gateways.webhook.paste' : 'platform.settings.gateways.webhook.no_https')).'</span>'
+            .'</div>';
+    }
+
+    private function fact(string $label, string $value, bool $escape = true): string
+    {
+        return '<div class="adm-dl__row"><dt>'.e($label).'</dt><dd>'.($escape ? e($value) : $value).'</dd></div>';
+    }
+
+    private function notice(string $tone, string $icon, string $message): string
+    {
+        return '<div class="adm-notice adm-notice--'.$tone.'" role="note"><i class="bi '.$icon.'" aria-hidden="true"></i>'
+            .'<div class="adm-notice__message">'.e($message).'</div></div>';
+    }
+
+    /** Tradução opcional: vazio (ou $fallback) quando a chave não existe, para gateways novos não exibirem a chave crua. */
+    private static function translated(string $key, string $fallback = ''): string
+    {
+        $value = __($key);
+
+        return is_string($value) && $value !== $key ? $value : $fallback;
     }
 
     /** @param  callable(string): mixed  $value */

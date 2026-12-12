@@ -6,8 +6,8 @@ use App\Models\Coupon;
 use App\Models\Customer;
 use App\Models\Raffle;
 use App\Models\Transaction;
-use App\Services\MercadoPago;
 use App\Services\Platform\PlatformRaffleActions;
+use App\Services\ReleaseFee;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -65,7 +65,7 @@ class ReleaseCouponTest extends TestCase
             ->assertRedirect('/admin/'.$this->raffle->id.'/checkout')
             ->assertSessionHas('toast', ['success', __('admin.checkout.coupon.applied')]);
 
-        $this->assertSame(7.5, MercadoPago::releaseAmount($this->raffle->fresh()));
+        $this->assertSame(7.5, ReleaseFee::amount($this->raffle->fresh()));
 
         $this->actingAs($this->owner, 'admin')->get('/admin/'.$this->raffle->id.'/checkout')
             ->assertOk()
@@ -118,10 +118,10 @@ class ReleaseCouponTest extends TestCase
     {
         $coupon = Coupon::factory()->percent(50)->create(['code' => 'METADE']);
         $this->applyCoupon('METADE');
-        $this->assertSame(5.0, MercadoPago::releaseAmount($this->raffle->fresh()));
+        $this->assertSame(5.0, ReleaseFee::amount($this->raffle->fresh()));
 
         $coupon->forceFill(['disabled_at' => now()])->save();
-        $this->assertSame(10.0, MercadoPago::releaseAmount($this->raffle->fresh()));
+        $this->assertSame(10.0, ReleaseFee::amount($this->raffle->fresh()));
 
         $this->fakeMercadoPago();
         $this->actingAs($this->owner, 'admin')->get('/admin/'.$this->raffle->id.'/checkout')

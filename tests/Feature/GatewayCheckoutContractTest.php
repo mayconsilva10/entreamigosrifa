@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Customer;
+use App\Models\GatewayAccount;
 use App\Models\NumberPayment;
 use App\Models\Raffle;
 use App\Services\Gateways\CheckoutLink;
@@ -72,8 +73,6 @@ class GatewayCheckoutContractTest extends TestCase
         $this->assertSame('pix-'.$payment->id, $payment->gateway_payment_id);
         $this->assertSame('acc-1', $payment->gateway_collector_id);
         $this->assertSame('QR', $payment->qr_code);
-        $this->assertNull($payment->mp_payment_id);
-        $this->assertNull($payment->mp_collector_id);
     }
 
     public function test_pix_only_gateway_hides_the_card_checkout_and_refuses_it(): void
@@ -153,15 +152,15 @@ class GatewayCheckoutContractTest extends TestCase
             PixOnlyGateway::KEY => PixOnlyGateway::class,
             MercadoPagoGateway::KEY => MercadoPagoGateway::class,
         ]]);
-        $this->owner->forceFill(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123'])->save();
+        GatewayAccount::saveMercadoPago($this->owner, ['access_token' => 'OWNER-TOKEN'], ['external_account_id' => '123']);
         $payment = NumberPayment::factory()->create([
             'raffle_id' => $this->raffle->id,
             'customer_id' => $this->buyer->id,
             'method' => NumberPayment::METHOD_PIX,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '900',
-            'mp_status' => 'pending',
+            'gateway_payment_id' => '900',
+            'gateway_status' => 'pending',
             'expires_at' => now()->addMinutes(20),
         ]);
         Http::fake(['api.mercadopago.com/v1/payments/900' => Http::response([

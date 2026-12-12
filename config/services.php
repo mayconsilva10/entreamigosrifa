@@ -35,9 +35,8 @@ return [
         ],
     ],
 
-    // Conta Mercado Pago da plataforma (cobra a liberação das rifas)
     'mercadopago' => [
-        'public_key' => env('MP_PUBLIC_KEY'),
+        // Reserva da taxa de liberação: só usada enquanto nenhuma conta estiver ativa em Gestão > Configurações > Recebimento da plataforma
         'access_token' => env('MP_ACCESS_TOKEN'),
         // Aplicação OAuth: o dono conecta a própria conta e recebe as vendas direto nela
         'client_id' => env('MP_CLIENT_ID'),

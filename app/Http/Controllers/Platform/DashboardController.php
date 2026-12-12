@@ -275,7 +275,7 @@ class DashboardController extends PlatformController
         foreach ($owners as $owner) {
             $contact = PersonalData::maskEmail($owner->email) ?: PersonalData::maskPhone($owner->phone);
             $mp = match (true) {
-                $owner->mp_token_error_at !== null => AdminUi::badge('rejected', __('platform.dashboard.latest_owners.mp_error')),
+                $owner->getAttribute('mp_error_at') !== null => AdminUi::badge('rejected', __('platform.dashboard.latest_owners.mp_error')),
                 (int) $owner->getAttribute('mp_connected') === 1 => AdminUi::badge('paid', __('platform.dashboard.latest_owners.mp_connected')),
                 default => AdminUi::badge('expired', __('platform.dashboard.latest_owners.mp_none')),
             };

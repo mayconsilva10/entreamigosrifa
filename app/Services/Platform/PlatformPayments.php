@@ -173,7 +173,6 @@ class PlatformPayments
 
         $query->where(function (Builder $search) use ($q, $like, $person) {
             $search->where('number_payments.gateway_payment_id', 'like', $like)
-                ->orWhere('number_payments.mp_payment_id', 'like', $like)
                 ->orWhereHas('customer', $person)
                 ->orWhereHas('raffle', fn (Builder $raffle) => $raffle->where('raffles.title', 'like', $like)
                     ->orWhere('raffles.share_code', 'like', $like)

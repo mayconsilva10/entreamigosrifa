@@ -8,13 +8,9 @@ use App\Models\GatewayCustomer;
 use App\Models\NumberPayment;
 use App\Models\Raffle;
 use App\Support\Cpf;
-use Illuminate\Http\Client\PendingRequest;
-use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
-use Throwable;
 
 /**
  * Asaas no contrato comum: só Pix, conectado pela chave de API que o dono cola em Configurações > Pagamentos.
@@ -27,9 +23,9 @@ class AsaasGateway implements PaymentGateway
 {
     public const KEY = 'asaas';
 
-    public const SANDBOX_URL = 'https://api-sandbox.asaas.com/v3';
+    public const SANDBOX_URL = AsaasApi::SANDBOX_URL;
 
-    public const PRODUCTION_URL = 'https://api.asaas.com/v3';
+    public const PRODUCTION_URL = AsaasApi::PRODUCTION_URL;
 
     /** Valor mínimo de uma cobrança no Asaas (a API recusa abaixo de R$ 5,00, conferido no sandbox). */
     public const MIN_CHARGE_VALUE = 5.0;
@@ -47,10 +43,6 @@ class AsaasGateway implements PaymentGateway
         'REFUNDED', 'REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE',
         'AWAITING_CHARGEBACK_REVERSAL',
     ];
-
-    private const KEY_PREFIXES = ['$aact_hmlg_' => self::SANDBOX_URL, '$aact_prod_' => self::PRODUCTION_URL];
-
-    private const TIMEOUT_SECONDS = 20;
 
     private const SEARCH_LIMIT = 100;
 
@@ -327,13 +319,7 @@ class AsaasGateway implements PaymentGateway
     /** Endereço da API pelo prefixo da chave; null = chave vazia ou de formato desconhecido. */
     public static function baseUrlFor(string $apiKey): ?string
     {
-        foreach (self::KEY_PREFIXES as $prefix => $url) {
-            if (str_starts_with($apiKey, $prefix) && strlen($apiKey) > strlen($prefix)) {
-                return $url;
-            }
-        }
-
-        return null;
+        return AsaasApi::baseUrlFor($apiKey);
     }
 
     /** Endereço do webhook do dono; null quando o site não é https (o Asaas não entrega; vale o polling/comando). */
@@ -452,6 +438,16 @@ class AsaasGateway implements PaymentGateway
      */
     private function toPayment(array $data): GatewayPayment
     {
+        return self::paymentFrom($data, $this->accountId());
+    }
+
+    /**
+     * Cobrança do Asaas no formato comum (também usada pela plataforma). O Asaas só cobra em reais.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public static function paymentFrom(array $data, ?string $collectorId): GatewayPayment
+    {
         $rawStatus = (string) ($data['status'] ?? '');
 
         // Cobrança removida (DELETE) continua consultável com deleted=true e o status de antes
@@ -467,7 +463,7 @@ class AsaasGateway implements PaymentGateway
             externalReference: isset($data['externalReference']) ? (string) $data['externalReference'] : null,
             amount: (float) ($data['value'] ?? 0),
             currency: NumberPayment::CURRENCY,
-            collectorId: $this->accountId(),
+            collectorId: $collectorId,
             raw: $data,
             expired: $rawStatus === 'OVERDUE',
         );
@@ -483,65 +479,18 @@ class AsaasGateway implements PaymentGateway
         return (string) $this->account()?->credential('api_key');
     }
 
-    private function client(string $apiKey): PendingRequest
-    {
-        return Http::baseUrl((string) self::baseUrlFor($apiKey))
-            ->withHeaders(['access_token' => $apiKey, 'User-Agent' => (Str::slug((string) config('app.name')) ?: 'rifa').'/1.0'])
-            ->acceptJson()
-            ->timeout(self::TIMEOUT_SECONDS);
-    }
-
     /**
-     * Corpo da resposta; null em falha (HTTP ≠ 2xx, timeout, sem chave), para não confundir erro com dado.
-     * Nada do corpo vai para o log (pode ter dados do comprador); só o status e os códigos de erro.
+     * Corpo da resposta; null em falha (HTTP ≠ 2xx, timeout, sem chave), para não confundir erro com dado (ver AsaasApi).
      *
      * @param  array<string, mixed>  $data  query (GET/DELETE) ou corpo JSON (POST/PUT)
      * @return array<string, mixed>|null
      */
     private function send(string $method, string $uri, array $data = [], ?string $apiKey = null): ?array
     {
-        $this->lastStatus = 0;
-        $apiKey ??= $this->apiKey();
+        $api = new AsaasApi($apiKey ?? $this->apiKey());
+        $result = $api->send($method, $uri, $data);
+        $this->lastStatus = $api->lastStatus();
 
-        if (self::baseUrlFor($apiKey) === null) {
-            return null;
-        }
-
-        try {
-            $client = $this->client($apiKey);
-            $response = in_array($method, ['GET', 'DELETE'], true)
-                ? $client->send($method, $uri, $data === [] ? [] : ['query' => $data])
-                : $client->send($method, $uri, ['json' => $data]);
-            $this->lastStatus = $response->status();
-
-            if (! $response->successful()) {
-                Log::warning('Asaas '.$method.' '.self::logUri($uri).' falhou', ['status' => $response->status(), 'errors' => self::errorCodes($response)]);
-
-                return null;
-            }
-
-            return (array) $response->json();
-        } catch (Throwable $e) {
-            Log::error('Asaas '.$method.' '.self::logUri($uri).': '.class_basename($e));
-
-            return null;
-        }
-    }
-
-    /**
-     * @return list<string>
-     */
-    private static function errorCodes(Response $response): array
-    {
-        return array_values(array_filter(array_map(
-            fn ($error): string => is_array($error) ? (string) ($error['code'] ?? '') : '',
-            (array) data_get($response->json(), 'errors', []),
-        )));
-    }
-
-    /** Caminho sem ids (para agrupar no log). */
-    private static function logUri(string $uri): string
-    {
-        return (string) preg_replace('#/(pay|cus)_[^/]+#', '/{id}', $uri);
+        return $result;
     }
 }

@@ -26,14 +26,12 @@ class PlatformDashboardPageTest extends TestCase
 
     private function seedPlatform(): void
     {
-        $owner = Customer::factory()->create([
+        $owner = Customer::factory()->withMercadoPago(['access_token' => 'APP_USR-super-secret-token', 'refresh_token' => 'TG-refresh-secret'])->create([
             'name' => 'Maria <b>Souza</b>',
             'email' => 'maria@gmail.com',
             'phone' => '18991234115',
-            'mp_access_token' => 'APP_USR-super-secret-token',
-            'mp_refresh_token' => 'TG-refresh-secret',
         ]);
-        $broken = Customer::factory()->create(['mp_token_error_at' => now()]);
+        $broken = Customer::factory()->withMercadoPago([], ['external_account_id' => '1', 'token_error_at' => now()])->create();
         Raffle::factory()->for($broken)->awaitingPayment()->create(['created_at' => now()->subDays(5)]);
 
         $raffles = Raffle::factory()->count(3)->for($owner)->create();

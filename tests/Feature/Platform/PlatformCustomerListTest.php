@@ -29,11 +29,11 @@ class PlatformCustomerListTest extends TestCase
      */
     private function seedOwners(): array
     {
-        $connected = Customer::factory()->create([
-            'name' => 'Maria <b>Souza</b>', 'email' => 'maria@gmail.com', 'phone' => '18991234115',
-            'mp_access_token' => 'APP_USR-super-secret', 'mp_refresh_token' => 'TG-refresh-secret', 'created_at' => now()->subDays(3),
+        $connected = Customer::factory()->withMercadoPago(['access_token' => 'APP_USR-super-secret', 'refresh_token' => 'TG-refresh-secret'])->create([
+            'name' => 'Maria <b>Souza</b>', 'email' => 'maria@gmail.com', 'phone' => '18991234115', 'created_at' => now()->subDays(3),
         ]);
-        $broken = Customer::factory()->create(['name' => 'Joao Erro', 'mp_access_token' => 'APP_USR-x', 'mp_token_error_at' => now(), 'created_at' => now()->subDays(2)]);
+        $broken = Customer::factory()->withMercadoPago(['access_token' => 'APP_USR-x'], ['token_error_at' => now()])
+            ->create(['name' => 'Joao Erro', 'created_at' => now()->subDays(2)]);
         $plain = Customer::factory()->create(['name' => 'Pedro Sem MP', 'email' => 'pedro@example.com', 'created_at' => now()->subDay()]);
         $blocked = Customer::factory()->create(['name' => 'Ana Bloqueada', 'blocked_at' => now(), 'blocked_reason' => 'Fraude', 'created_at' => now()]);
 

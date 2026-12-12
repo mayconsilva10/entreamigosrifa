@@ -2,6 +2,9 @@
 
 use App\Services\Gateways\AsaasGateway;
 use App\Services\Gateways\MercadoPagoGateway;
+use App\Services\Gateways\Platform\AsaasPlatformGateway;
+use App\Services\Gateways\Platform\MercadoPagoPlatformGateway;
+use App\Services\Gateways\Platform\StripePlatformGateway;
 
 return [
 
@@ -72,6 +75,16 @@ return [
     'payment_gateways' => [
         MercadoPagoGateway::KEY => MercadoPagoGateway::class,
         AsaasGateway::KEY => AsaasGateway::class,
+    ],
+
+    /*
+    | Gateways em que a plataforma recebe a taxa de liberação (chave => classe que implementa PlatformGateway).
+    | Enquanto não houver escolha salva, vale o primeiro configurado nesta ordem.
+    */
+    'platform_gateways' => [
+        MercadoPagoPlatformGateway::KEY => MercadoPagoPlatformGateway::class,
+        AsaasPlatformGateway::KEY => AsaasPlatformGateway::class,
+        StripePlatformGateway::KEY => StripePlatformGateway::class,
     ],
 
 ];

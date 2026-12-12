@@ -221,8 +221,8 @@ final class PlatformDashboard
             ->whereHas('raffles')
             ->toBase()
             ->selectRaw('COUNT(*) AS total')
-            ->selectRaw("SUM(CASE WHEN mp_access_token IS NOT NULL AND mp_access_token <> '' THEN 1 ELSE 0 END) AS connected")
-            ->selectRaw('SUM(CASE WHEN mp_token_error_at IS NOT NULL THEN 1 ELSE 0 END) AS token_errors')
+            ->selectRaw('SUM(CASE WHEN '.Customer::MERCADO_PAGO_OAUTH_SQL.' THEN 1 ELSE 0 END) AS connected')
+            ->selectRaw('SUM(CASE WHEN '.Customer::MERCADO_PAGO_TOKEN_ERROR_SQL.' IS NOT NULL THEN 1 ELSE 0 END) AS token_errors')
             ->selectRaw('SUM(CASE WHEN created_at >= ? AND created_at <= ? THEN 1 ELSE 0 END) AS new_current', [$start, $end])
             ->selectRaw('SUM(CASE WHEN created_at >= ? AND created_at < ? THEN 1 ELSE 0 END) AS new_previous', [$previousStart, $start])
             ->first();
@@ -269,8 +269,9 @@ final class PlatformDashboard
     {
         return Customer::query()
             ->whereHas('raffles')
-            ->select(['id', 'name', 'email', 'phone', 'mp_token_error_at', 'created_at'])
-            ->selectRaw("CASE WHEN mp_access_token IS NOT NULL AND mp_access_token <> '' THEN 1 ELSE 0 END AS mp_connected")
+            ->select(['id', 'name', 'email', 'phone', 'created_at'])
+            ->selectRaw(Customer::MERCADO_PAGO_TOKEN_ERROR_SQL.' AS mp_error_at')
+            ->selectRaw('CASE WHEN '.Customer::MERCADO_PAGO_OAUTH_SQL.' THEN 1 ELSE 0 END AS mp_connected')
             ->withCount('raffles')
             ->latest()
             ->latest('id')

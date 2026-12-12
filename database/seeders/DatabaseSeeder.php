@@ -27,7 +27,7 @@ class DatabaseSeeder extends Seeder
                 'phone' => '18999999999',
                 'password' => Hash::make('12345678'),
                 'settings' => json_encode([
-                    'payments' => ['pix' => ['type_key' => 'email', 'pix_key' => 'demo@entreamigos.local'], 'mercado_pago' => ['public_key' => '', 'access_token' => '']],
+                    'payments' => ['pix' => ['type_key' => 'email', 'pix_key' => 'demo@entreamigos.local']],
                     'social' => ['instagram' => '', 'facebook' => '', 'youtube' => '', 'whats_group' => '', 'whats_support' => ''],
                     'notification' => ['telegram' => ['chat_id' => '']],
                 ]),

@@ -3,6 +3,7 @@
 namespace App\Services\Gateways;
 
 use App\Models\Customer;
+use App\Models\GatewayAccount;
 use App\Models\NumberPayment;
 use App\Models\Raffle;
 use App\Services\MercadoPago;
@@ -56,10 +57,40 @@ class MercadoPagoGateway implements PaymentGateway
         return app(MercadoPagoOAuth::class)->configured() ? route('admin.mercadopago.connect') : null;
     }
 
-    /** O token manual do Mercado Pago entra pelo formulário de Pagamentos (CustomerController::updatePayments). */
+    /**
+     * Access Token colado pelo dono (conexão sem OAuth, pelo formulário do Mercado Pago em Pagamentos): conferido em
+     * /users/me (falha = não grava). Sem OAuth, a conta dona do token passa a ser o recebedor esperado e o aviso de token
+     * recusado some; com o OAuth conectado, o OAuth continua cobrando e a conta dele não muda.
+     */
     public function connectWithApiKey(string $apiKey): bool
     {
-        return false;
+        $accountId = MercadoPago::forToken($apiKey)->currentUserId();
+        if ($accountId === null) {
+            return false;
+        }
+
+        GatewayAccount::saveMercadoPago(
+            $this->owner,
+            ['manual_access_token' => $apiKey],
+            $this->owner->hasMercadoPagoConnected() ? [] : ['external_account_id' => $accountId, 'token_error_at' => null],
+        );
+        $this->api = MercadoPago::forToken(MercadoPago::ownerToken($this->owner));
+
+        return true;
+    }
+
+    /**
+     * Remove o Access Token colado. Sem OAuth, o Mercado Pago deixa de cobrar os novos pagamentos e a conta e o aviso de
+     * token recusado somem; com OAuth, a conta dele continua.
+     */
+    public function forgetManualToken(): void
+    {
+        GatewayAccount::saveMercadoPago(
+            $this->owner,
+            ['manual_access_token' => null],
+            $this->owner->hasMercadoPagoConnected() ? [] : ['external_account_id' => null, 'token_error_at' => null],
+        );
+        $this->api = MercadoPago::forToken(MercadoPago::ownerToken($this->owner));
     }
 
     public function disconnect(): void
@@ -71,9 +102,7 @@ class MercadoPagoGateway implements PaymentGateway
 
     public function accountId(): ?string
     {
-        $userId = (string) $this->owner->mp_user_id;
-
-        return $userId !== '' ? $userId : null;
+        return $this->owner->mercadoPagoAccountId();
     }
 
     public function supportsCheckout(): bool
@@ -160,7 +189,7 @@ class MercadoPagoGateway implements PaymentGateway
         $type = $request->input('type', $request->input('topic'));
         $paymentId = (string) ($request->query('data_id') ?? $request->input('data.id') ?? $request->input('id', ''));
 
-        if ($this->owner->hasMercadoPagoConnected() && ! $this->hasValidSignature($request, $paymentId)) {
+        if ($this->owner->hasMercadoPagoConnected() && ! self::hasValidSignature($request, $paymentId)) {
             throw new InvalidWebhookSignatureException('Assinatura do webhook do Mercado Pago inválida');
         }
 
@@ -203,11 +232,12 @@ class MercadoPagoGateway implements PaymentGateway
     /**
      * Confere o cabeçalho x-signature (HMAC-SHA256 com a assinatura secreta da aplicação) e a janela do ts.
      * Sem segredo configurado, aceita: a notificação nunca é confiável por si, ela só dispara a consulta na API.
-     * Com segredo, a falta do cabeçalho invalida a notificação.
+     * Com segredo, a falta do cabeçalho invalida a notificação. Também usada pelo webhook da plataforma ($secret = o da
+     * conta da plataforma; null = .env).
      */
-    private function hasValidSignature(Request $request, string $paymentId): bool
+    public static function hasValidSignature(Request $request, string $paymentId, ?string $secret = null): bool
     {
-        $secret = (string) config('services.mercadopago.webhook_secret');
+        $secret ??= (string) config('services.mercadopago.webhook_secret');
         if ($secret === '') {
             return true;
         }
@@ -243,7 +273,7 @@ class MercadoPagoGateway implements PaymentGateway
     /**
      * @param  array<string, mixed>  $data
      */
-    private static function toPayment(array $data): GatewayPayment
+    public static function toPayment(array $data): GatewayPayment
     {
         $collectorId = (string) data_get($data, 'collector_id', '');
         $status = (string) data_get($data, 'status', '');
@@ -262,7 +292,7 @@ class MercadoPagoGateway implements PaymentGateway
         );
     }
 
-    private static function parseDate(?string $value): ?CarbonImmutable
+    public static function parseDate(?string $value): ?CarbonImmutable
     {
         if (! $value) {
             return null;

@@ -28,10 +28,9 @@ class PlatformCustomerActionsTest extends TestCase
 
     private function owner(array $attributes = []): Customer
     {
-        $owner = Customer::factory()->create(array_merge([
-            'name' => 'Maria Souza', 'email' => 'maria@gmail.com', 'phone' => '18991234115',
-            'mp_user_id' => '998877', 'mp_access_token' => 'APP_USR-super-secret', 'mp_refresh_token' => 'TG-refresh-secret',
-        ], $attributes));
+        $owner = Customer::factory()
+            ->withMercadoPago(['access_token' => 'APP_USR-super-secret', 'refresh_token' => 'TG-refresh-secret'], ['external_account_id' => '998877'])
+            ->create(array_merge(['name' => 'Maria Souza', 'email' => 'maria@gmail.com', 'phone' => '18991234115'], $attributes));
         $raffle = Raffle::factory()->for($owner)->create(['title' => 'Rifa da Moto']);
         Transaction::factory()->for($raffle)->amount(12.5)->create();
         NumberPayment::factory()->for($raffle)->for(Customer::factory()->create(['name' => 'Comprador Um']))->approved()->create(['amount' => 40]);

@@ -33,7 +33,7 @@ class AutomaticReservationReleaseTest extends TestCase
         parent::setUp();
         Http::preventStrayRequests();
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
         $this->buyer = Customer::factory()->create();
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7, 9], Raffle::RESERVED, $this->buyer->id)
@@ -47,7 +47,7 @@ class AutomaticReservationReleaseTest extends TestCase
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '555',
+            'gateway_payment_id' => '555',
             'expires_at' => now()->subMinute(),
         ]);
     }
@@ -118,7 +118,7 @@ class AutomaticReservationReleaseTest extends TestCase
     public function test_numbers_of_another_live_payment_stay_reserved(): void
     {
         $payment = $this->payment();
-        $this->payment(['mp_payment_id' => '556', 'numbers' => [3], 'amount' => 10, 'expires_at' => now()->addMinutes(20)]);
+        $this->payment(['gateway_payment_id' => '556', 'numbers' => [3], 'amount' => 10, 'expires_at' => now()->addMinutes(20)]);
         Http::fake(['api.mercadopago.com/v1/payments/555' => Http::response($this->mpPayment($payment))]);
 
         $synced = $this->sync($payment);
@@ -143,14 +143,14 @@ class AutomaticReservationReleaseTest extends TestCase
 
     public function test_checkout_pro_in_process_keeps_the_reservation(): void
     {
-        $payment = $this->payment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'mp_payment_id' => null, 'qr_code' => null, 'checkout_url' => 'https://mp.test/checkout']);
+        $payment = $this->payment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'gateway_payment_id' => null, 'qr_code' => null, 'checkout_url' => 'https://mp.test/checkout']);
         Http::fake(['api.mercadopago.com/v1/payments/search*' => Http::response(['results' => [
             $this->mpPayment($payment, ['status' => 'in_process', 'status_detail' => 'pending_contingency']),
         ]])]);
 
         $synced = $this->sync($payment);
 
-        $this->assertSame('in_process', $synced->mp_status);
+        $this->assertSame('in_process', $synced->gateway_status);
         $this->assertNull($synced->released_at);
         $this->assertSame(Raffle::RESERVED, $this->situation(3));
         $this->assertSame(Raffle::RESERVED, $this->situation(7));
@@ -158,7 +158,7 @@ class AutomaticReservationReleaseTest extends TestCase
 
     public function test_rejected_card_keeps_the_reservation_while_the_checkout_link_is_valid(): void
     {
-        $payment = $this->payment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'mp_payment_id' => null, 'qr_code' => null, 'checkout_url' => 'https://mp.test/checkout', 'expires_at' => now()->addHours(20)]);
+        $payment = $this->payment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'gateway_payment_id' => null, 'qr_code' => null, 'checkout_url' => 'https://mp.test/checkout', 'expires_at' => now()->addHours(20)]);
         Http::fake(['api.mercadopago.com/v1/payments/search*' => Http::response(['results' => [
             $this->mpPayment($payment, ['status' => 'rejected', 'status_detail' => 'cc_rejected_insufficient_amount']),
         ]])]);
@@ -171,7 +171,7 @@ class AutomaticReservationReleaseTest extends TestCase
 
     public function test_expired_checkout_pro_without_attempts_releases_the_reservation(): void
     {
-        $payment = $this->payment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'mp_payment_id' => null, 'mp_status' => null, 'qr_code' => null, 'checkout_url' => 'https://mp.test/checkout']);
+        $payment = $this->payment(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'gateway_payment_id' => null, 'gateway_status' => null, 'qr_code' => null, 'checkout_url' => 'https://mp.test/checkout']);
         Http::fake(['api.mercadopago.com/v1/payments/search*' => Http::response(['results' => []])]);
 
         $synced = $this->sync($payment);
@@ -183,7 +183,7 @@ class AutomaticReservationReleaseTest extends TestCase
 
     public function test_sync_command_releases_payments_that_ended_without_release(): void
     {
-        $payment = $this->payment(['status' => NumberPayment::STATUS_EXPIRED, 'mp_status' => 'cancelled', 'expires_at' => now()->subHours(3)]);
+        $payment = $this->payment(['status' => NumberPayment::STATUS_EXPIRED, 'gateway_status' => 'cancelled', 'expires_at' => now()->subHours(3)]);
         $manual = RaffleNumber::query()->where('raffle_id', $this->raffle->id)->where('number', 9)->first();
 
         $this->artisan('payments:sync-pending')->assertSuccessful();
@@ -221,8 +221,8 @@ class AutomaticReservationReleaseTest extends TestCase
     {
         $this->payment([
             'method' => NumberPayment::METHOD_CHECKOUT_PRO,
-            'mp_payment_id' => '900',
-            'mp_status' => 'in_process',
+            'gateway_payment_id' => '900',
+            'gateway_status' => 'in_process',
             'qr_code' => null,
             'checkout_url' => 'https://mp.test/checkout',
             'expires_at' => now()->addHours(20),
@@ -242,8 +242,8 @@ class AutomaticReservationReleaseTest extends TestCase
     {
         $card = $this->payment([
             'method' => NumberPayment::METHOD_CHECKOUT_PRO,
-            'mp_payment_id' => '900',
-            'mp_status' => 'in_process',
+            'gateway_payment_id' => '900',
+            'gateway_status' => 'in_process',
             'qr_code' => null,
             'checkout_url' => 'https://mp.test/checkout',
             'expires_at' => now()->addHours(20),

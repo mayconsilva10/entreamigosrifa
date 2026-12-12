@@ -9,6 +9,7 @@ use App\Services\Gateways\PaymentGateways;
 use App\Services\MercadoPago;
 use App\Services\NumberPaymentSync;
 use App\Services\RafflePublicStats;
+use App\Services\RaffleRelease;
 use App\Support\Device;
 use App\Support\GlobalNotice;
 use App\Support\LegacyView;
@@ -25,7 +26,7 @@ use Illuminate\Support\Str;
  */
 class SharedController extends SiteController
 {
-    public function show(Request $request, string $shareCode, MercadoPago $mp): RedirectResponse|string
+    public function show(Request $request, string $shareCode, RaffleRelease $release): RedirectResponse|string
     {
         $raffle = Raffle::query()->with('customer')->where('share_code', $shareCode)->firstOrFail();
 
@@ -36,7 +37,7 @@ class SharedController extends SiteController
 
         // Rifa ainda não liberada: mostra o pagamento da liberação
         if ($raffle->status === Raffle::STATUS_AWAITING_PAYMENT) {
-            if ($mp->syncApprovedPayment($raffle)) {
+            if ($release->sync($raffle)) {
                 return redirect('/share/'.$raffle->share_code);
             }
 

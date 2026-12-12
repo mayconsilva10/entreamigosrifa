@@ -789,7 +789,8 @@ return [
     'checkout' => [
         'title' => 'Pay release',
         'subtitle' => 'The raffle is published as soon as the payment is confirmed.',
-        'not_configured' => 'Mercado Pago is not configured: set MP_ACCESS_TOKEN and MP_PUBLIC_KEY in .env.',
+        'not_configured' => 'Release payment is unavailable right now. Try again later or contact support.',
+        'below_minimum' => 'The amount due (:amount) is below the minimum accepted by :gateway (:minimum). Contact support to release the raffle.',
         'summary' => [
             'title' => 'Order summary',
             'hint' => 'Platform fee per raffle number.',
@@ -804,7 +805,8 @@ return [
             'calc' => ':count numbers × :fee',
             'draw' => 'Draw on :date',
             'no_draw' => 'Draw date to be set',
-            'secure' => 'Secure payment processed by Mercado Pago.',
+            'secure' => 'Secure payment processed by :gateway.',
+            'secure_plain' => 'Secure payment.',
         ],
         'state' => [
             'label' => 'Status',
@@ -841,15 +843,22 @@ return [
             'copy' => 'Copy',
             'expires' => 'Valid until :time.',
             'unavailable' => 'We could not create the Pix right now. Reload the page or pay by card.',
+            'unavailable_retry' => 'We could not create the Pix right now. Reload the page in a moment.',
             'step1' => 'Open your banking app and choose Pix.',
             'step2' => 'Scan the QR code or paste the code.',
             'step3' => 'Confirm: the raffle is released in moments.',
         ],
         'card' => [
-            'title' => 'Card or Mercado Pago balance',
-            'hint' => 'You finish the payment on Mercado Pago.',
-            'button' => 'Pay with Mercado Pago',
+            'title' => 'Card or :gateway balance',
+            'hint' => 'You finish the payment on :gateway.',
+            'button' => 'Pay with :gateway',
             'unavailable' => 'Card payment is unavailable right now.',
+        ],
+        'document' => [
+            'intro' => 'To create the Pix, enter the payer’s CPF or CNPJ. It is used only by :gateway to issue the charge.',
+            'label' => 'CPF or CNPJ',
+            'submit' => 'Create Pix',
+            'invalid' => 'Invalid CPF or CNPJ. Check the digits.',
         ],
     ],
 

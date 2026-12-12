@@ -99,6 +99,18 @@ Route::middleware(EnsurePlatformAdminIsActive::class)->group(function () {
             Route::post('/notice', 'updateNotice')->name('notice');
         });
 
+    // Recebimento da plataforma (taxa de liberação): conectar/testar/desconectar cada gateway do registro e escolher o ativo
+    Route::controller(Platform\GatewaySettingsController::class)->prefix('settings/gateways')->name('settings.gateways.')
+        ->middleware('can:platform.settings.manage')->group(function () {
+            Route::post('/active', 'activate')->middleware('throttle:10,1')->name('activate');
+
+            Route::where(['gateway' => '[a-z0-9_-]{2,30}'])->group(function () {
+                Route::post('/{gateway}/connect', 'connect')->middleware('throttle:10,1')->name('connect');
+                Route::post('/{gateway}/test', 'test')->middleware('throttle:10,1')->name('test');
+                Route::post('/{gateway}/disconnect', 'disconnect')->name('disconnect');
+            });
+        });
+
     // Operação (saúde do sistema): ver com operations.view; rodar comandos e reenviar/apagar jobs com operations.manage (Owner)
     Route::controller(Platform\OperationsController::class)->prefix('operations')->name('operations.')->group(function () {
         Route::get('/', 'index')->middleware('can:platform.operations.view')->name('index');

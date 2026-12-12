@@ -3,6 +3,7 @@
 namespace Tests\Feature\Admin;
 
 use App\Models\Customer;
+use App\Models\GatewayAccount;
 use App\Models\NumberPayment;
 use App\Models\Raffle;
 use App\Models\RaffleNumber;
@@ -32,7 +33,7 @@ class RafflePaymentsPanelTest extends TestCase
         $this->withoutVite();
         config(['services.mercadopago.client_id' => 'APP-1', 'services.mercadopago.client_secret' => 'SECRET']);
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_refresh_token' => 'TG-OLD', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago(['access_token' => 'OWNER-TOKEN', 'refresh_token' => 'TG-OLD'])->create();
         $this->buyer = Customer::factory()->create(['name' => 'Ana Compradora']);
         $this->raffle = Raffle::factory()
             ->withNumbers([3, 7], Raffle::RESERVED, $this->buyer->id)
@@ -46,8 +47,8 @@ class RafflePaymentsPanelTest extends TestCase
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => '555',
-            'mp_collector_id' => '123',
+            'gateway_payment_id' => '555',
+            'gateway_collector_id' => '123',
         ]);
     }
 
@@ -146,7 +147,7 @@ class RafflePaymentsPanelTest extends TestCase
         RaffleNumber::query()->create(['raffle_id' => $this->raffle->id, 'number' => 12, 'situation' => Raffle::UNAVAILABLE, 'customer_id' => $holder->id]);
         $this->payment(['status' => NumberPayment::STATUS_APPROVED, 'paid_at' => now(), 'numbers' => [3, 12], 'issue' => NumberPayment::ISSUE_NUMBERS_TAKEN, 'issue_numbers' => [12]]);
         $this->payment([
-            'mp_payment_id' => '777',
+            'gateway_payment_id' => '777',
             'customer_id' => Customer::factory()->create(['name' => 'Bia Tranquila'])->id,
             'status' => NumberPayment::STATUS_APPROVED,
             'paid_at' => now(),
@@ -178,8 +179,8 @@ class RafflePaymentsPanelTest extends TestCase
 
     public function test_pending_payment_from_a_previous_account_is_highlighted_for_manual_check(): void
     {
-        $this->owner->update(['mp_user_id' => '999']);
-        $payment = $this->payment(['mp_collector_id' => '123']);
+        GatewayAccount::saveMercadoPago($this->owner, [], ['external_account_id' => '999']);
+        $payment = $this->payment(['gateway_collector_id' => '123']);
 
         $this->actingAs($this->owner, 'admin')
             ->get($this->managePayments('&payments=issues'))
@@ -199,7 +200,7 @@ class RafflePaymentsPanelTest extends TestCase
 
     public function test_switching_account_marks_old_pending_payments_for_manual_check(): void
     {
-        $payment = $this->payment(['mp_collector_id' => null]);
+        $payment = $this->payment(['gateway_collector_id' => null]);
         Http::fake([
             'api.mercadopago.com/oauth/token' => Http::response(['access_token' => 'APP_USR-OTHER', 'refresh_token' => 'TG-OTHER', 'user_id' => 999, 'expires_in' => 15552000]),
             'api.mercadopago.com/v1/payments/555' => Http::response(['message' => 'internal'], 500),
@@ -210,7 +211,7 @@ class RafflePaymentsPanelTest extends TestCase
             ->get('/admin/customer/mercadopago/callback?code=abc&state=certo')
             ->assertRedirect('/admin/customer/payment?status=mp_connected_other_account');
 
-        $this->assertSame('123', $payment->fresh()->mp_collector_id);
+        $this->assertSame('123', $payment->fresh()->gateway_collector_id);
         $this->assertSame('123', $payment->fresh()->gateway_collector_id);
         $this->assertSame('999', $this->owner->gatewayAccounts()->value('external_account_id'));
 
@@ -228,6 +229,6 @@ class RafflePaymentsPanelTest extends TestCase
 
         $this->actingAs($this->buyer, 'website')->postJson('/checkout/moto/pix')->assertOk();
 
-        $this->assertSame('123', NumberPayment::query()->sole()->mp_collector_id);
+        $this->assertSame('123', NumberPayment::query()->sole()->gateway_collector_id);
     }
 }

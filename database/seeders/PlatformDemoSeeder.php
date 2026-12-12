@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Enums\PlatformRole;
 use App\Models\Customer;
+use App\Models\GatewayAccount;
 use App\Models\NumberPayment;
 use App\Models\PlatformAdmin;
 use App\Models\PlatformSetting;
@@ -94,16 +95,14 @@ class PlatformDemoSeeder extends Seeder
     private function seedOwners(): array
     {
         $connected = $this->owner('dono.mp@demo.local', 'Dona com Mercado Pago', '18999990002');
-        $connected->forceFill([
-            'mp_user_id' => '123456789', 'mp_access_token' => 'APP_USR-demo', 'mp_refresh_token' => 'TG-demo',
-            'mp_public_key' => 'APP_USR-demo-public', 'mp_token_expires_at' => now()->addMonths(5),
-        ])->save();
+        GatewayAccount::saveMercadoPago($connected, ['access_token' => 'APP_USR-demo', 'refresh_token' => 'TG-demo'], [
+            'external_account_id' => '123456789', 'public_key' => 'APP_USR-demo-public', 'token_expires_at' => now()->addMonths(5),
+        ]);
 
         $tokenError = $this->owner('dono.token@demo.local', 'Dono com token rejeitado', '18999990003');
-        $tokenError->forceFill([
-            'mp_user_id' => '987654321', 'mp_access_token' => 'APP_USR-demo-old', 'mp_token_expires_at' => now()->subDay(),
-            'mp_token_error_at' => now()->subHours(3),
-        ])->save();
+        GatewayAccount::saveMercadoPago($tokenError, ['access_token' => 'APP_USR-demo-old'], [
+            'external_account_id' => '987654321', 'token_expires_at' => now()->subDay(), 'token_error_at' => now()->subHours(3),
+        ]);
 
         $blocked = $this->owner('dono.bloqueado@demo.local', 'Dono Bloqueado', '18999990004');
         $blocked->forceFill(['blocked_at' => now()->subDays(2), 'blocked_reason' => 'Chargebacks repetidos'])->save();
@@ -129,8 +128,8 @@ class PlatformDemoSeeder extends Seeder
         $payment($active)->approved()->create(['numbers' => [1, 2, 3], 'amount' => 30]);
         $payment($active)->pending()->create(['numbers' => [4, 5], 'amount' => 20]);
         $payment($active)->pending()->create(['method' => NumberPayment::METHOD_CHECKOUT_PRO, 'numbers' => [6], 'amount' => 10, 'checkout_url' => 'https://www.mercadopago.com.br/checkout/v1/redirect?pref_id=demo']);
-        $payment($active)->create(['status' => NumberPayment::STATUS_REJECTED, 'mp_status' => 'rejected', 'numbers' => [7], 'amount' => 10]);
-        $payment($active)->create(['status' => NumberPayment::STATUS_EXPIRED, 'mp_status' => 'pending', 'numbers' => [8], 'amount' => 10, 'expires_at' => now()->subHour()]);
+        $payment($active)->create(['status' => NumberPayment::STATUS_REJECTED, 'gateway_status' => 'rejected', 'numbers' => [7], 'amount' => 10]);
+        $payment($active)->create(['status' => NumberPayment::STATUS_EXPIRED, 'gateway_status' => 'pending', 'numbers' => [8], 'amount' => 10, 'expires_at' => now()->subHour()]);
         $payment($active)->create(['status' => NumberPayment::STATUS_SUPERSEDED, 'numbers' => [9], 'amount' => 10]);
         $payment($finished)->refunded()->create(['numbers' => [10], 'amount' => 10]);
 
@@ -138,7 +137,7 @@ class PlatformDemoSeeder extends Seeder
         $payment($finished)->approved()->withIssue(NumberPayment::ISSUE_RAFFLE_CLOSED)->create(['numbers' => [11], 'amount' => 10]);
         $payment($active)->approved()->withIssue(NumberPayment::ISSUE_DUPLICATE)->create(['numbers' => [12], 'amount' => 10]);
         $payment($active)->approved()->withIssue(NumberPayment::ISSUE_AMOUNT_MISMATCH)->create(['numbers' => [13], 'amount' => 5]);
-        $payment($finished)->refunded()->withIssue(NumberPayment::ISSUE_CHARGEBACK)->create(['numbers' => [14], 'amount' => 10, 'mp_status' => 'charged_back']);
+        $payment($finished)->refunded()->withIssue(NumberPayment::ISSUE_CHARGEBACK)->create(['numbers' => [14], 'amount' => 10, 'gateway_status' => 'charged_back']);
     }
 
     private function seedAudit(PlatformAdmin $owner, Customer $blocked, Raffle $suspended): void

@@ -45,7 +45,7 @@ class PaymentGatewaySettingsTest extends TestCase
         ]);
         ApiKeyGateway::$payments = [];
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
     }
 
     private function connectApiKeyGateway(): void
@@ -61,8 +61,6 @@ class PaymentGatewaySettingsTest extends TestCase
         $payment = NumberPayment::factory()->pending()->create([
             'raffle_id' => $raffle->id,
             'gateway' => ApiKeyGateway::KEY,
-            'mp_payment_id' => null,
-            'mp_status' => null,
             'gateway_payment_id' => 'key-1',
             'gateway_status' => 'PENDING',
             'gateway_collector_id' => $collector,
@@ -151,8 +149,8 @@ class PaymentGatewaySettingsTest extends TestCase
         $this->assertFalse(GatewayAccount::of($this->owner, MercadoPagoGateway::KEY)->is_active);
         $this->assertInstanceOf(ApiKeyGateway::class, app(PaymentGateways::class)->forOwner($this->owner->fresh()));
 
-        // Renovar o token do Mercado Pago (escrita dupla em gateway_accounts) não devolve o Mercado Pago para ativo
-        $this->owner->fresh()->forceFill(['mp_access_token' => 'RENEWED-TOKEN'])->save();
+        // Renovar o token do Mercado Pago não devolve o Mercado Pago para ativo
+        GatewayAccount::saveMercadoPago($this->owner->fresh(), ['access_token' => 'RENEWED-TOKEN']);
         $this->assertFalse(GatewayAccount::of($this->owner, MercadoPagoGateway::KEY)->is_active);
         $this->assertInstanceOf(ApiKeyGateway::class, app(PaymentGateways::class)->forOwner($this->owner->fresh()));
 
@@ -230,7 +228,6 @@ class PaymentGatewaySettingsTest extends TestCase
         $other = NumberPayment::factory()->pending()->create([
             'raffle_id' => $same->raffle_id,
             'gateway' => ApiKeyGateway::KEY,
-            'mp_payment_id' => null,
             'gateway_payment_id' => 'key-old',
             'gateway_collector_id' => 'acc-old',
         ]);

@@ -115,42 +115,43 @@ class GatewayAccount extends Model
     }
 
     /**
-     * Escrita dupla até a etapa 6: espelha as colunas mp_* e o token manual das configurações do dono na conta
-     * mercadopago dele. Cria a conta só quando há token ou conta identificada; nunca apaga (os pagamentos antigos
-     * continuam ligados a ela). is_active acompanha a existência de credenciais, mas não toma o lugar de outro gateway
-     * que o dono escolheu como ativo (renovar o token não troca onde ele recebe).
+     * Grava na conta mercadopago do dono as credenciais (access_token/refresh_token do OAuth, manual_access_token colado)
+     * e os atributos informados (external_account_id, public_key, token_expires_at, token_error_at); o que não vier
+     * fica como está (credencial null apaga). Cria a conta só quando há token ou conta identificada; nunca apaga a conta
+     * (os pagamentos antigos continuam ligados a ela). is_active acompanha a existência de credenciais, mas não toma o
+     * lugar de outro gateway que o dono escolheu como ativo (renovar o token não troca onde ele recebe).
+     *
+     * @param  array{access_token?: string|null, refresh_token?: string|null, manual_access_token?: string|null}  $credentials
+     * @param  array{external_account_id?: string|null, public_key?: string|null, token_expires_at?: mixed, token_error_at?: mixed}  $attributes
      */
-    public static function mirrorMercadoPago(Customer $customer): ?self
+    public static function saveMercadoPago(Customer $owner, array $credentials, array $attributes = []): ?self
     {
-        $manual = $customer->settingsArray()['payments']['mercado_pago'];
-        $credentials = [
-            'access_token' => (string) $customer->mp_access_token !== '' ? (string) $customer->mp_access_token : null,
-            'refresh_token' => (string) $customer->mp_refresh_token !== '' ? (string) $customer->mp_refresh_token : null,
-            'manual_access_token' => $manual['access_token'] !== '' ? $manual['access_token'] : null,
-        ];
-        $userId = (string) $customer->mp_user_id;
-        $publicKey = (string) $customer->mp_public_key !== '' ? (string) $customer->mp_public_key : $manual['public_key'];
+        $account = self::of($owner, MercadoPagoGateway::KEY);
+        $merged = array_map(
+            fn (mixed $value): ?string => (string) $value === '' ? null : (string) $value,
+            array_merge(['access_token' => null, 'refresh_token' => null, 'manual_access_token' => null], $account?->credentials ?? [], $credentials),
+        );
+        $hasCredentials = $merged['access_token'] !== null || $merged['manual_access_token'] !== null;
+        $externalAccountId = array_key_exists('external_account_id', $attributes)
+            ? $attributes['external_account_id']
+            : $account?->external_account_id;
 
-        $account = self::query()->forGateway(MercadoPagoGateway::KEY)->where('customer_id', $customer->id)->first();
-        $hasCredentials = $credentials['access_token'] !== null || $credentials['manual_access_token'] !== null;
-
-        if ($account === null && ! $hasCredentials && $userId === '') {
+        if ($account === null && ! $hasCredentials && (string) $externalAccountId === '') {
             return null;
         }
 
-        $account ??= new self(['customer_id' => $customer->id, 'gateway' => MercadoPagoGateway::KEY]);
-        $account->fill([
-            'external_account_id' => $userId === '' ? null : $userId,
-            'credentials' => $credentials,
-            'public_key' => $publicKey === '' ? null : $publicKey,
-            'token_expires_at' => $customer->mp_token_expires_at,
-            'token_error_at' => $customer->mp_token_error_at,
-            'is_active' => $hasCredentials && ! self::hasOtherActive($customer, MercadoPagoGateway::KEY),
-        ]);
+        $account ??= new self(['customer_id' => $owner->id, 'gateway' => MercadoPagoGateway::KEY]);
+        $account->fill(array_merge($attributes, [
+            'external_account_id' => (string) $externalAccountId === '' ? null : (string) $externalAccountId,
+            'credentials' => $merged,
+            'is_active' => $hasCredentials && ! self::hasOtherActive($owner, MercadoPagoGateway::KEY),
+        ]));
 
         if (! $account->exists || $account->isDirty()) {
             $account->save();
         }
+
+        $owner->setRelation('mercadoPagoAccount', $account);
 
         return $account;
     }

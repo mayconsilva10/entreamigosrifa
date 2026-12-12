@@ -3,6 +3,7 @@
 namespace Tests\Feature\Admin;
 
 use App\Models\Customer;
+use App\Models\GatewayAccount;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
@@ -86,9 +87,7 @@ class SettingsTest extends TestCase
 
     public function test_access_token_is_kept_when_hash_is_posted_back(): void
     {
-        $settings = $this->owner->settingsArray();
-        $settings['payments']['mercado_pago']['access_token'] = 'APP_USR-secret';
-        $this->owner->saveSettings($settings);
+        GatewayAccount::saveMercadoPago($this->owner, ['manual_access_token' => 'APP_USR-secret'], ['external_account_id' => '1']);
 
         $html = $this->actingAs($this->owner, 'admin')->get('/admin/customer/payment')->assertOk()->getContent();
         $this->assertStringNotContainsString('APP_USR-secret', $html);
@@ -97,7 +96,8 @@ class SettingsTest extends TestCase
             ->post('/admin/customer/setPayments', ['access_token' => hash('sha256', 'APP_USR-secret')])
             ->assertRedirect();
 
-        $this->assertSame('APP_USR-secret', $this->owner->refresh()->settingsArray()['payments']['mercado_pago']['access_token']);
+        $this->assertSame('APP_USR-secret', $this->owner->refresh()->mercadoPagoManualToken());
+        $this->assertStringNotContainsString('APP_USR-secret', (string) $this->owner->settings);
     }
 
     public function test_social_toggle_off_clears_network(): void

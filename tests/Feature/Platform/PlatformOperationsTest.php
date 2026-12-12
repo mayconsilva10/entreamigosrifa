@@ -27,7 +27,6 @@ class PlatformOperationsTest extends TestCase
         $this->withoutVite();
         config([
             'services.mercadopago.access_token' => 'APP_USR-1234567890-segredo-da-plataforma',
-            'services.mercadopago.public_key' => 'APP_USR-chave-publica-1234',
             'services.mercadopago.client_id' => '',
             'services.mercadopago.client_secret' => '',
             'services.mercadopago.webhook_secret' => 'webhook-segredo-xyz',
@@ -193,7 +192,7 @@ class PlatformOperationsTest extends TestCase
     public function test_credentials_show_only_yes_or_no_and_debug_in_production_alerts(): void
     {
         $response = $this->asRole()->get(route('platform.operations.index'))->assertOk();
-        $response->assertSee('Credenciais do Mercado Pago da plataforma configuradas')
+        $response->assertSee('Gateway da taxa de liberação configurado')
             ->assertSee('OAuth dos donos: não')
             ->assertDontSee('APP_USR-1234567890')
             ->assertDontSee('segredo-da-plataforma')
@@ -204,11 +203,11 @@ class PlatformOperationsTest extends TestCase
         $this->app['env'] = 'production';
 
         $checks = app(PlatformOperations::class)->checks();
-        $this->assertFalse($checks['mp_platform']);
+        $this->assertFalse($checks['platform_gateway']);
         $this->assertTrue($checks['debug_in_production']);
 
         $this->get(route('platform.operations.index'))
-            ->assertSee('Credenciais do Mercado Pago da plataforma não configuradas')
+            ->assertSee('Nenhum gateway configurado para a taxa de liberação')
             ->assertSee('Modo debug ligado em produção');
     }
 

@@ -33,7 +33,7 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
         Http::preventStrayRequests();
         config(['rifa.checkout_lock_wait_seconds' => 0]);
 
-        $this->owner = Customer::factory()->create(['mp_access_token' => 'OWNER-TOKEN', 'mp_user_id' => '123']);
+        $this->owner = Customer::factory()->withMercadoPago()->create();
         $this->buyer = Customer::factory()->create();
     }
 
@@ -52,9 +52,9 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
             'method' => NumberPayment::METHOD_CHECKOUT_PRO,
             'numbers' => [3, 7],
             'amount' => 20,
-            'mp_payment_id' => null,
-            'mp_preference_id' => 'pref-1',
-            'mp_status' => null,
+            'gateway_payment_id' => null,
+            'gateway_reference_id' => 'pref-1',
+            'gateway_status' => null,
             'qr_code' => null,
             'checkout_url' => 'https://mp.test/checkout',
             'expires_at' => now()->addHours(2),
@@ -103,8 +103,8 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
         $raffle = $this->raffle(Raffle::UNAVAILABLE);
         $payment = $this->checkoutPro($raffle, [
             'status' => NumberPayment::STATUS_APPROVED,
-            'mp_status' => 'approved',
-            'mp_payment_id' => '701',
+            'gateway_status' => 'approved',
+            'gateway_payment_id' => '701',
             'paid_at' => now()->subHour(),
             'preference_expired_at' => now()->subHour(),
         ]);
@@ -120,8 +120,8 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
 
         $payment->refresh();
         $this->assertSame(NumberPayment::STATUS_APPROVED, $payment->status);
-        $this->assertSame('701', $payment->mp_payment_id);
-        $this->assertSame(['702'], $payment->duplicate_mp_payment_ids);
+        $this->assertSame('701', $payment->gateway_payment_id);
+        $this->assertSame(['702'], $payment->gateway_duplicate_payment_ids);
         $this->assertSame(NumberPayment::ISSUE_DUPLICATE, $payment->issue);
         $this->assertTrue($payment->hasOpenIssue());
         $this->assertSame(Raffle::UNAVAILABLE, $this->situation($raffle, 3));
@@ -137,8 +137,8 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
         $raffle = $this->raffle(Raffle::UNAVAILABLE);
         $payment = $this->checkoutPro($raffle, [
             'status' => NumberPayment::STATUS_APPROVED,
-            'mp_status' => 'approved',
-            'mp_payment_id' => '701',
+            'gateway_status' => 'approved',
+            'gateway_payment_id' => '701',
             'paid_at' => now()->subHour(),
             'preference_expired_at' => now()->subHour(),
         ]);
@@ -158,14 +158,14 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
 
         $this->notify('702')->assertOk();
         $payment->refresh();
-        $this->assertSame(['702'], $payment->duplicate_mp_payment_ids);
+        $this->assertSame(['702'], $payment->gateway_duplicate_payment_ids);
         $this->assertFalse($payment->hasOpenIssue());
 
         $this->notify('703')->assertOk();
         $payment->refresh();
-        $this->assertSame(['702', '703'], $payment->duplicate_mp_payment_ids);
+        $this->assertSame(['702', '703'], $payment->gateway_duplicate_payment_ids);
         $this->assertTrue($payment->hasOpenIssue());
-        $this->assertSame('701', $payment->mp_payment_id);
+        $this->assertSame('701', $payment->gateway_payment_id);
     }
 
     public function test_refund_of_the_extra_payment_does_not_undo_the_approval(): void
@@ -173,11 +173,11 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
         $raffle = $this->raffle(Raffle::UNAVAILABLE);
         $payment = $this->checkoutPro($raffle, [
             'status' => NumberPayment::STATUS_APPROVED,
-            'mp_status' => 'approved',
-            'mp_payment_id' => '701',
+            'gateway_status' => 'approved',
+            'gateway_payment_id' => '701',
             'paid_at' => now()->subHour(),
             'preference_expired_at' => now()->subHour(),
-            'duplicate_mp_payment_ids' => ['702'],
+            'gateway_duplicate_payment_ids' => ['702'],
             'issue' => NumberPayment::ISSUE_DUPLICATE,
         ]);
         // A busca falha: só a tentativa notificada (a repetida, estornada pelo dono) é conhecida
@@ -190,7 +190,7 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
 
         $payment->refresh();
         $this->assertSame(NumberPayment::STATUS_APPROVED, $payment->status);
-        $this->assertSame('approved', $payment->mp_status);
+        $this->assertSame('approved', $payment->gateway_status);
         $this->assertSame(Raffle::UNAVAILABLE, $this->situation($raffle, 7));
     }
 
@@ -211,8 +211,8 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
 
         $payment->refresh();
         $this->assertSame(NumberPayment::STATUS_APPROVED, $payment->status);
-        $this->assertSame('702', $payment->mp_payment_id);
-        $this->assertSame(['701'], $payment->duplicate_mp_payment_ids);
+        $this->assertSame('702', $payment->gateway_payment_id);
+        $this->assertSame(['701'], $payment->gateway_duplicate_payment_ids);
         $this->assertSame(NumberPayment::ISSUE_DUPLICATE, $payment->issue);
         $this->assertSame(Raffle::UNAVAILABLE, $this->situation($raffle, 3));
         $this->assertSame(Raffle::UNAVAILABLE, $this->situation($raffle, 7));
@@ -255,7 +255,7 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
         $valid = collect(range(1, 3))->map(fn () => $pix(['expires_at' => now()->addMinutes(20)]));
         $superseded = collect(range(1, 3))->map(fn () => $pix([
             'status' => NumberPayment::STATUS_SUPERSEDED,
-            'mp_status' => null,
+            'gateway_status' => null,
             'expires_at' => now()->addMinutes(10),
         ]));
         $overdue = collect(range(1, 3))->map(fn () => $pix(['expires_at' => now()->subHours(3)]));
@@ -288,7 +288,7 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
             'raffle_id' => $raffle->id,
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
-            'mp_payment_id' => '555',
+            'gateway_payment_id' => '555',
         ]);
         Http::fake(['api.mercadopago.com/v1/payments/555' => Http::response($this->attempt($payment, 555))]);
         $this->holdBuyerLock($raffle);
@@ -312,7 +312,7 @@ class SameLinkDuplicateAndBuyerLockTest extends TestCase
             'raffle_id' => $raffle->id,
             'customer_id' => $this->buyer->id,
             'numbers' => [3, 7],
-            'mp_payment_id' => '555',
+            'gateway_payment_id' => '555',
         ]);
         Http::fake(['api.mercadopago.com/v1/payments/555' => Http::response($this->attempt($payment, 555))]);
         $this->holdBuyerLock($raffle);

@@ -5,7 +5,7 @@ namespace Tests\Feature;
 use App\Models\Customer;
 use App\Models\PlatformSetting;
 use App\Models\Raffle;
-use App\Services\MercadoPago;
+use App\Services\ReleaseFee;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -86,7 +86,7 @@ class ReleaseFeeTest extends TestCase
             ->assertSee('R$ 500,00')
             ->assertSee('Limitado a 5% do valor total da rifa');
 
-        $this->assertSame(500.00, MercadoPago::releaseAmount($raffle));
+        $this->assertSame(500.00, ReleaseFee::amount($raffle));
         Http::assertSent(fn ($request) => str_ends_with($request->url(), '/v1/payments') && $request['transaction_amount'] === 500.0);
         Http::assertSent(fn ($request) => str_ends_with($request->url(), '/checkout/preferences')
             && $request['items'][0]['quantity'] === 1

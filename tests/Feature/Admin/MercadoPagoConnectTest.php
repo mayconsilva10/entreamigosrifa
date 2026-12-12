@@ -82,8 +82,8 @@ class MercadoPagoConnectTest extends TestCase
 
         $owner = $this->owner->fresh();
         $this->assertSame('APP_USR-OWNER', $owner->mercadoPagoToken());
-        $this->assertSame('987', $owner->mp_user_id);
-        $this->assertNotSame('APP_USR-OWNER', DB::table('customers')->where('id', $owner->id)->value('mp_access_token'));
+        $this->assertSame('987', $owner->mercadoPagoAccountId());
+        $this->assertStringNotContainsString('APP_USR-OWNER', (string) DB::table('gateway_accounts')->where('customer_id', $owner->id)->value('credentials'));
 
         $this->actingAs($owner, 'admin')
             ->get('/admin/customer/payment')
@@ -98,15 +98,15 @@ class MercadoPagoConnectTest extends TestCase
 
     public function test_refresh_command_renews_tokens_close_to_expiring(): void
     {
-        $expiring = Customer::factory()->create(['mp_access_token' => 'OLD', 'mp_refresh_token' => 'TG-1', 'mp_token_expires_at' => now()->addDays(5)]);
-        $fresh = Customer::factory()->create(['mp_access_token' => 'KEEP', 'mp_refresh_token' => 'TG-2', 'mp_token_expires_at' => now()->addDays(150)]);
+        $expiring = Customer::factory()->withMercadoPago(['access_token' => 'OLD', 'refresh_token' => 'TG-1'], ['token_expires_at' => now()->addDays(5)])->create();
+        $fresh = Customer::factory()->withMercadoPago(['access_token' => 'KEEP', 'refresh_token' => 'TG-2'], ['token_expires_at' => now()->addDays(150)])->create();
         Http::fake(['api.mercadopago.com/oauth/token' => Http::response(['access_token' => 'NEW', 'refresh_token' => 'TG-3', 'expires_in' => 15552000])]);
 
         $this->artisan('mercadopago:refresh-tokens')->assertSuccessful();
 
-        $this->assertSame('NEW', $expiring->fresh()->mp_access_token);
-        $this->assertSame('TG-3', $expiring->fresh()->mp_refresh_token);
-        $this->assertSame('KEEP', $fresh->fresh()->mp_access_token);
+        $this->assertSame('NEW', $expiring->fresh()->mercadoPagoToken());
+        $this->assertSame('TG-3', $expiring->fresh()->mercadoPagoAccount->credential('refresh_token'));
+        $this->assertSame('KEEP', $fresh->fresh()->mercadoPagoToken());
         Http::assertSentCount(1);
     }
 }
