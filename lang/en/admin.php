@@ -780,6 +780,11 @@ return [
             'minimum' => 'Minimum per raffle (:amount)',
             'cap' => 'Capped at :percent of the raffle total',
             'total' => 'Total',
+            'total_pay' => 'Total due',
+            'calc' => ':count numbers × :fee',
+            'draw' => 'Draw on :date',
+            'no_draw' => 'Draw date to be set',
+            'secure' => 'Secure payment processed by Mercado Pago.',
         ],
         'state' => [
             'label' => 'Status',

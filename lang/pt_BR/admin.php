@@ -780,6 +780,11 @@ return [
             'minimum' => 'Valor mínimo por rifa (:amount)',
             'cap' => 'Limitado a :percent do valor total da rifa',
             'total' => 'Total',
+            'total_pay' => 'Total a pagar',
+            'calc' => ':count números × :fee',
+            'draw' => 'Sorteio em :date',
+            'no_draw' => 'Data do sorteio a definir',
+            'secure' => 'Pagamento seguro processado pelo Mercado Pago.',
         ],
         'state' => [
             'label' => 'Situação',

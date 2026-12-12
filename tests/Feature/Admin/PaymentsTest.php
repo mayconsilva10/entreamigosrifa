@@ -117,6 +117,8 @@ class PaymentsTest extends TestCase
             ->get('/admin/'.$raffle->id.'/checkout')
             ->assertOk()
             ->assertSee('Resumo do pedido')
+            ->assertSee('Total a pagar')
+            ->assertSee('números × R$ 0,50')
             ->assertSee('R$ 0,50')
             ->assertSee('R$ 50,00')
             ->assertSee('value="PIX-COPIA-E-COLA"', false)

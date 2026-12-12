@@ -8,6 +8,7 @@ use App\Services\MercadoPago;
 use App\Services\ReleaseCoupons;
 use App\Support\AdminUi;
 use App\Support\LegacyView;
+use App\Support\Media;
 use App\Support\Money;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -74,8 +75,15 @@ class CheckoutController extends PanelController
                 'message' => e(__('admin.checkout.not_configured')),
             ]),
             'title_raffle' => e($raffle->title),
-            'qtd_numbers' => AdminUi::integer((int) $raffle->total_numbers),
-            'fee' => e(Money::format($fee, self::FEE_CURRENCY)),
+            'cover' => $this->cover($raffle),
+            'draw_date' => e($raffle->draw_date
+                ? __('admin.checkout.summary.draw', ['date' => $raffle->draw_date->copy()->setTimezone(config('app.timezone'))->translatedFormat(__('common.date_format'))])
+                : __('admin.checkout.summary.no_draw')),
+            'calc' => e(__('admin.checkout.summary.calc', [
+                'count' => AdminUi::integer((int) $raffle->total_numbers),
+                'fee' => Money::format($fee, self::FEE_CURRENCY),
+            ])),
+            'subtotal' => e(Money::format(round((int) $raffle->total_numbers * $fee, 2), self::FEE_CURRENCY)),
             'total_pay' => e(Money::format($pix['amountTot'], self::FEE_CURRENCY)),
             'fee_adjustment' => $this->feeAdjustment((int) $raffle->total_numbers * $fee, MercadoPago::releaseFeeBeforeDiscount($raffle)),
             'coupon_line' => $this->couponLine($raffle),
@@ -134,6 +142,18 @@ class CheckoutController extends PanelController
         $coupons->remove($raffle);
 
         return redirect('/admin/'.$raffle->id.'/checkout')->with('toast', ['success', __('admin.checkout.coupon.removed')]);
+    }
+
+    /** Capa da rifa (primeira foto) ou ícone de presente quando não há foto. */
+    private function cover(Raffle $raffle): string
+    {
+        $photo = $raffle->photosList()[0] ?? null;
+
+        if (! Media::exists($photo)) {
+            return '<i class="bi bi-gift"></i>';
+        }
+
+        return '<img src="'.e(Media::url($photo)).'" alt="" loading="lazy">';
     }
 
     /** Linha do desconto no resumo (só com cupom que ainda vale). */
