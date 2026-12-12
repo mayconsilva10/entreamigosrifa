@@ -152,7 +152,7 @@ final class AdminRaffleManage
         }
 
         foreach ($raffle->transactions()->latest()->limit(self::HISTORY_LIMIT)->get() as $transaction) {
-            $events[] = ['at' => $transaction->created_at, 'type' => 'release', 'gateway' => $transaction->gatewayLabel(), 'status' => $transaction->status];
+            $events[] = ['at' => $transaction->created_at, 'type' => 'release', 'gateway' => $transaction->gateway, 'status' => $transaction->status];
         }
 
         if ($raffle->created_at) {
