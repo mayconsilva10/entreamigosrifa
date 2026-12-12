@@ -5648,19 +5648,63 @@ html[data-loading] button {
     cursor: pointer;
 }
 
-/* Mapa resumido dos números (gestão): uma célula por faixa, cor pela situação dominante */
+/* Mapa resumido dos números (gestão): um quadro por número (ou por faixa, com barra de ocupação) */
 .adm-numap {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(18px, 1fr));
-    gap: 3px;
+    grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+    gap: 6px;
     margin: 0;
     padding: 0;
     list-style: none;
 }
 
+.adm-numap--ranges {
+    grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+}
+
 .adm-numap__cell {
-    aspect-ratio: 1;
-    border-radius: 3px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 34px;
+    padding: 4px;
+    border-radius: 6px;
+    overflow: hidden;
+    color: var(--st-available);
+    cursor: default;
+}
+
+.adm-numap__label {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.adm-numap--ranges .adm-numap__label {
+    font-size: 0.75rem;
+}
+
+.adm-numap__bar {
+    display: flex;
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--st-available-border);
+    opacity: 0.9;
+    overflow: hidden;
+}
+
+.adm-numap__bar-paid {
+    background: var(--st-paid);
+}
+
+.adm-numap__bar-reserved {
+    background: var(--st-pending);
 }
 
 .adm-numap__cell--free {
@@ -5668,9 +5712,22 @@ html[data-loading] button {
     border: 1px solid var(--st-available-border);
 }
 
+.adm-numap__cell--free .adm-numap__bar {
+    opacity: 0.35;
+}
+
 .adm-numap__cell--paid {
     background: var(--st-paid);
     border: 1px solid var(--st-paid);
+    color: var(--st-paid-bg);
+}
+
+.adm-numap__cell--mixed-paid {
+    color: var(--st-paid);
+}
+
+.adm-numap__cell--mixed-reserved {
+    color: var(--st-pending);
 }
 
 .adm-numap__cell--mixed-paid {

@@ -459,9 +459,14 @@ class RaffleController extends PlatformController
     /** @param  list<array{from: int, to: int, paid: int, reserved: int, free: int}>  $map */
     private function mapSection(Raffle $raffle, array $map): string
     {
+        $groupSize = $map === [] ? 1 : $map[0]['to'] - $map[0]['from'] + 1;
+        $totals = ['paid' => 0, 'reserved' => 0, 'free' => 0];
         $cells = '';
         foreach ($map as $segment) {
             $size = max(1, $segment['to'] - $segment['from'] + 1);
+            foreach ($totals as $key => $count) {
+                $totals[$key] = $count + $segment[$key];
+            }
             $state = match (true) {
                 $segment['paid'] === $size => 'paid',
                 $segment['free'] === $size => 'free',
@@ -478,20 +483,31 @@ class RaffleController extends PlatformController
                 'free' => AdminUi::integer($segment['free']),
             ]));
 
-            $cells .= '<li class="adm-numap__cell adm-numap__cell--'.$state.'" title="'.$label.'"><span class="visually-hidden">'.$label.'</span></li>';
+            $bar = $size > 1
+                ? '<span class="adm-numap__bar" aria-hidden="true">'
+                    .'<span class="adm-numap__bar-paid" style="width: '.round($segment['paid'] * 100 / $size, 2).'%"></span>'
+                    .'<span class="adm-numap__bar-reserved" style="width: '.round($segment['reserved'] * 100 / $size, 2).'%"></span>'
+                    .'</span>'
+                : '';
+
+            $cells .= '<li class="adm-numap__cell adm-numap__cell--'.$state.'" title="'.$label.'">'
+                .'<span class="adm-numap__label" aria-hidden="true">'.e($range).'</span>'
+                .$bar
+                .'<span class="visually-hidden">'.$label.'</span></li>';
         }
 
-        $size = $map === [] ? 1 : $map[0]['to'] - $map[0]['from'] + 1;
         $legend = '<p class="adm-numap__legend">'
-            .'<span><i class="adm-numap__dot adm-numap__cell--paid" aria-hidden="true"></i>'.e(__('platform.raffles.detail.map.paid')).'</span>'
-            .'<span><i class="adm-numap__dot adm-numap__cell--mixed-reserved" aria-hidden="true"></i>'.e(__('platform.raffles.detail.map.reserved')).'</span>'
-            .'<span><i class="adm-numap__dot adm-numap__cell--free" aria-hidden="true"></i>'.e(__('platform.raffles.detail.map.free')).'</span>'
-            .'<span class="adm-cell-sub">'.e(trans_choice('platform.raffles.detail.map.scale', $size, ['count' => AdminUi::integer($size)])).'</span>'
+            .'<span><i class="adm-numap__dot adm-numap__cell--paid" aria-hidden="true"></i>'.e(__('platform.raffles.detail.map.paid')).' <strong>'.AdminUi::integer($totals['paid']).'</strong></span>'
+            .'<span><i class="adm-numap__dot adm-numap__cell--mixed-reserved" aria-hidden="true"></i>'.e(__('platform.raffles.detail.map.reserved')).' <strong>'.AdminUi::integer($totals['reserved']).'</strong></span>'
+            .'<span><i class="adm-numap__dot adm-numap__cell--free" aria-hidden="true"></i>'.e(__('platform.raffles.detail.map.free')).' <strong>'.AdminUi::integer($totals['free']).'</strong></span>'
+            .($groupSize > 1
+                ? '<span class="adm-cell-sub">'.e(trans_choice('platform.raffles.detail.map.scale', $groupSize, ['count' => AdminUi::integer($groupSize)])).'</span>'
+                : '')
             .'</p>';
 
         return $this->card('adm-raffle-map', 'bi-grid-3x3-gap', __('platform.raffles.detail.map.title'), $cells === ''
             ? '<p class="adm-muted-note">'.e(__('platform.raffles.detail.map.empty')).'</p>'
-            : '<ol class="adm-numap" aria-label="'.e(__('platform.raffles.detail.map.title')).'">'.$cells.'</ol>'.$legend);
+            : '<ol class="adm-numap'.($groupSize > 1 ? ' adm-numap--ranges' : '').'" aria-label="'.e(__('platform.raffles.detail.map.title')).'">'.$cells.'</ol>'.$legend);
     }
 
     /**
