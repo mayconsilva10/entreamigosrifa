@@ -3,7 +3,7 @@
  *
  * Dados: <script type="application/json" id="adm-raffle-form-data">
  *   { editing, locked, showFee, fee, feeMinimum, feeCapPercent, feeCurrency, currency, decimal, thousands, maxKb, hasErrors, photos: [{ key, url }], deleteUrl,
- *     modeLocked, mercadoPago, settings: { selection_mode, allow_random, min_per_order, max_per_order, reservation_minutes, require_email,
+ *     mercadoPago, settings: { selection_mode, allow_random, min_per_order, max_per_order, reservation_minutes, require_email,
  *     show_progress, show_participants, show_ranking }, expirationOptions: [null|minutos], maxNumbersPerOrder }
  * - Resumo ao vivo: quantidade × preço = potencial; custo de liberação = quantidade × tarifa, com teto (% do potencial) e mínimo.
  * - Preço com $money (@alpinejs/mask) nos separadores do idioma; o servidor aceita os dois formatos (Money::parse).
@@ -87,7 +87,6 @@ export default function raffleForm({ t, locale }) {
             busy: false,
             submitting: false,
             summaryOpen: false,
-            modeLocked: Boolean(data.modeLocked),
             mercadoPago: Boolean(data.mercadoPago),
             mode: data.settings?.selection_mode === 'random' ? 'random' : 'pick',
             allowRandom: data.settings?.allow_random !== false,

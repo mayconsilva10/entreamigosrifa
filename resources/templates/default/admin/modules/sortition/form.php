@@ -152,7 +152,7 @@
         <div class="adm-choices" role="radiogroup" aria-labelledby="selection_mode-label" aria-describedby="selection_mode-hint{{desc_selection_mode}}">
           <label class="adm-choice">
             <input class="adm-choice__input" type="radio" name="selection_mode" id="selection_mode_pick" value="pick" x-model="mode"
-                   {{mode_pick_checked}} {{mode_locked}} {{inv_selection_mode}}>
+                   {{mode_pick_checked}} {{inv_selection_mode}}>
             <span class="adm-choice__preview" aria-hidden="true">
               <span class="adm-minigrid">
                 <span class="adm-minigrid__cell">01</span>
@@ -175,7 +175,7 @@
           </label>
           <label class="adm-choice">
             <input class="adm-choice__input" type="radio" name="selection_mode" id="selection_mode_random" value="random" x-model="mode"
-                   {{mode_random_checked}} {{mode_locked}} {{inv_selection_mode}}>
+                   {{mode_random_checked}} {{inv_selection_mode}}>
             <span class="adm-choice__preview" aria-hidden="true">
               <span class="adm-choice__packs">
                 <span class="adm-chip">+1</span>
@@ -190,8 +190,7 @@
           </label>
         </div>
         <p class="adm-hint" id="selection_mode-hint">
-          <span x-show="!modeLocked">{{t:admin.raffle_form.model.hint}}</span>
-          <span class="adm-lock" x-show="modeLocked" x-cloak><i class="bi bi-lock-fill" aria-hidden="true"></i>{{t:admin.raffle_form.model.locked}}</span>
+          {{t:admin.raffle_form.model.hint}}
         </p>
         {{err_selection_mode}}
       </div>

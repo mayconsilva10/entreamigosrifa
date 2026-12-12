@@ -238,7 +238,7 @@ class RaffleFormTest extends TestCase
         $this->assertSame(0, Raffle::query()->count());
     }
 
-    public function test_mode_does_not_change_after_sales_but_other_settings_do(): void
+    public function test_mode_changes_after_sales_along_with_other_settings(): void
     {
         $buyer = Customer::factory()->create();
         $raffle = Raffle::factory()->withNumbers([1], Raffle::UNAVAILABLE, $buyer->id)->create(['customer_id' => $this->owner->id]);
@@ -246,7 +246,6 @@ class RaffleFormTest extends TestCase
         $html = $this->actingAs($this->owner, 'admin')->get("/admin/sortition/{$raffle->id}/edit")->assertOk()->getContent();
         preg_match('#<script type="application/json" id="adm-raffle-form-data">(.+?)</script>#s', $html, $match);
         $data = json_decode($match[1], true, flags: JSON_THROW_ON_ERROR);
-        $this->assertTrue($data['modeLocked']);
         $this->assertSame('pick', $data['settings']['selection_mode']);
 
         $this->actingAs($this->owner, 'admin')
@@ -259,7 +258,7 @@ class RaffleFormTest extends TestCase
             ->assertRedirect('/admin/sortition?status=updated');
 
         $raffle->refresh();
-        $this->assertSame(Raffle::MODE_PICK, $raffle->selection_mode);
+        $this->assertSame(Raffle::MODE_RANDOM, $raffle->selection_mode);
         $this->assertSame(20, $raffle->max_per_order);
         $this->assertSame(30, $raffle->reservation_minutes);
         $this->assertTrue($raffle->show_ranking);
@@ -357,7 +356,7 @@ class RaffleFormTest extends TestCase
         $this->assertNull($raffle->reservation_minutes);
     }
 
-    public function test_locked_mode_and_mercado_pago_disable_inputs(): void
+    public function test_mode_stays_editable_and_mercado_pago_locks_email(): void
     {
         $this->owner->forceFill(['mp_access_token' => 'APP_USR-OWNER', 'mp_user_id' => '123'])->save();
         $buyer = Customer::factory()->create();
@@ -365,9 +364,9 @@ class RaffleFormTest extends TestCase
 
         $html = $this->actingAs($this->owner, 'admin')->get("/admin/sortition/{$raffle->id}/edit")->assertOk()->getContent();
 
-        $this->assertSame(2, preg_match_all('#name="selection_mode"[^>]*disabled aria-disabled="true"#', $html));
+        $this->assertSame(0, preg_match_all('#name="selection_mode"[^>]*disabled#', $html));
         $this->assertMatchesRegularExpression('#id="require_email" value="1"\s+checked disabled aria-disabled="true"#', $html);
-        $this->assertStringContainsString('O modelo não pode mudar', $html);
+        $this->assertStringNotContainsString('O modelo não pode mudar', $html);
         $this->assertStringContainsString('Ao usar o Mercado Pago, o e-mail do colaborador é obrigatório.', $html);
     }
 
