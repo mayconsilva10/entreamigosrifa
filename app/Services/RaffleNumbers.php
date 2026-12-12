@@ -246,12 +246,13 @@ final class RaffleNumbers
 
     /**
      * Reservado → livre para os compradores informados, exceto os números de $exceptNumbers
-     * (travados por pagamento em andamento).
+     * (travados por pagamento em andamento). Com $onlyNumbers, solta apenas esses números.
      *
      * @param  list<int>  $customerIds
      * @param  list<int>  $exceptNumbers
+     * @param  list<int>  $onlyNumbers
      */
-    public function cancel(Raffle $raffle, array $customerIds, array $exceptNumbers = []): int
+    public function cancel(Raffle $raffle, array $customerIds, array $exceptNumbers = [], array $onlyNumbers = []): int
     {
         if ($customerIds === []) {
             return 0;
@@ -260,6 +261,7 @@ final class RaffleNumbers
         return $raffle->takenNumbers()
             ->where('situation', Raffle::RESERVED)
             ->whereIn('customer_id', $customerIds)
+            ->when($onlyNumbers !== [], fn ($query) => $query->whereIn('number', $onlyNumbers))
             ->when($exceptNumbers !== [], fn ($query) => $query->whereNotIn('number', $exceptNumbers))
             ->delete();
     }

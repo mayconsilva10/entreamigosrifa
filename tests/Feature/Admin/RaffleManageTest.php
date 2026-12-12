@@ -194,6 +194,30 @@ class RaffleManageTest extends TestCase
         $this->assertSame(Raffle::RESERVED, $situations[10]);
     }
 
+    public function test_cancel_single_number_keeps_other_reserved_numbers(): void
+    {
+        $this->postJson_('/admin/sortition/'.$this->raffle->id.'/cancelNumbersCustomers', ['customers' => [$this->ana->id], 'numbers' => [2]])
+            ->assertOk()
+            ->assertJson(['status' => 'success', 'changed' => 1]);
+
+        $situations = $this->situations();
+        $this->assertSame(Raffle::RESERVED, $situations[1]);
+        $this->assertNull($this->numberOf(2));
+        $this->assertSame(Raffle::UNAVAILABLE, $situations[3]);
+    }
+
+    public function test_cancel_single_number_ignores_numbers_of_other_buyers_and_paid_numbers(): void
+    {
+        $this->postJson_('/admin/sortition/'.$this->raffle->id.'/cancelNumbersCustomers', ['customers' => [$this->ana->id], 'numbers' => [3, 10]])
+            ->assertStatus(422)
+            ->assertJson(['status' => 'error']);
+
+        $situations = $this->situations();
+        $this->assertSame(Raffle::UNAVAILABLE, $situations[3]);
+        $this->assertSame(Raffle::RESERVED, $situations[10]);
+        $this->assertSame(Raffle::RESERVED, $situations[1]);
+    }
+
     public function test_confirm_without_pending_returns_error(): void
     {
         $paidOnly = Customer::factory()->create();

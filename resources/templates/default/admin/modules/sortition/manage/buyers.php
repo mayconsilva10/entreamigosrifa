@@ -61,7 +61,13 @@
         <td class="adm-bl__numbers" data-label="{{t:admin.manage.buyers.numbers}}">
           <span class="adm-bl__qty adm-num" x-text="$tc('manage_numbers_count', b.paid.length + b.reserved.length, { count: int(b.paid.length + b.reserved.length) })"></span>
           <span class="adm-num-chips">
-            <template x-for="n in b._chips" :key="n"><span class="adm-num-chip" :class="b._pend[n] ? 'adm-num-chip--pending' : 'adm-num-chip--paid'" x-text="label(n)"></span></template>
+            <template x-for="n in b._chips" :key="n">
+              <span class="adm-num-chip" :class="b._pend[n] ? 'adm-num-chip--pending adm-num-chip--removable' : 'adm-num-chip--paid'">
+                <span x-text="label(n)"></span>
+                <button type="button" class="adm-num-chip__x" x-show="b._pend[n]" @click="cancelNumber(b, n)" :disabled="busy"
+                        :aria-label="$t('manage_cancel_number_label', { number: label(n) })" :title="$t('manage_cancel_number_label', { number: label(n) })"><i class="bi bi-x" aria-hidden="true"></i></button>
+              </span>
+            </template>
             <button type="button" class="adm-num-chip adm-num-chip--more" x-show="b._more > 0" x-text="'+' + int(b._more)" @click="toggleOpen(b.id, true)"
                     :aria-label="$tc('manage_more_numbers', b._more, { count: b._more })"></button>
           </span>
@@ -109,7 +115,13 @@
                       <span class="adm-num" x-text="g.at ? $t('manage_reserved_on', { date: dateTime(g.at) }) : $t('manage_no_date')"></span>
                     </p>
                     <div class="adm-num-chips">
-                      <template x-for="n in g.numbers" :key="n"><span class="adm-num-chip" :class="g.status === 'paid' ? 'adm-num-chip--paid' : 'adm-num-chip--pending'" x-text="label(n)"></span></template>
+                      <template x-for="n in g.numbers" :key="n">
+                        <span class="adm-num-chip" :class="g.status === 'paid' ? 'adm-num-chip--paid' : 'adm-num-chip--pending adm-num-chip--removable'">
+                          <span x-text="label(n)"></span>
+                          <button type="button" class="adm-num-chip__x" x-show="g.status !== 'paid' && b._pend[n]" @click="cancelNumber(b, n)" :disabled="busy"
+                                  :aria-label="$t('manage_cancel_number_label', { number: label(n) })" :title="$t('manage_cancel_number_label', { number: label(n) })"><i class="bi bi-x" aria-hidden="true"></i></button>
+                        </span>
+                      </template>
                     </div>
                   </div>
                 </template>

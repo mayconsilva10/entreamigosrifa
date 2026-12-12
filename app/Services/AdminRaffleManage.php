@@ -152,7 +152,7 @@ final class AdminRaffleManage
         }
 
         foreach ($raffle->transactions()->latest()->limit(self::HISTORY_LIMIT)->get() as $transaction) {
-            $events[] = ['at' => $transaction->created_at, 'type' => 'release', 'gateway' => $transaction->gateway, 'status' => $transaction->status];
+            $events[] = ['at' => $transaction->created_at, 'type' => 'release', 'gateway' => $transaction->gatewayLabel(), 'status' => $transaction->status];
         }
 
         if ($raffle->created_at) {
@@ -169,11 +169,13 @@ final class AdminRaffleManage
      * Só toca em números reservados desta rifa (UPDATE/DELETE direto em raffle_numbers).
      * O cancelamento pula os números travados por pagamento em andamento (Pix/Checkout Pro pendente) e os devolve em "locked";
      * a confirmação manual continua livre (se o pagamento aprovar depois, a baixa reconhece os números já pagos).
+     * Com $numbers, o cancelamento solta só esses números (ex.: um número da reserva); vazio solta todos os reservados.
      *
      * @param  list<int>  $customerIds
+     * @param  list<int>  $numbers
      * @return array{changed: int, locked: list<int>}
      */
-    public function changeReserved(Raffle $raffle, array $customerIds, bool $confirm): array
+    public function changeReserved(Raffle $raffle, array $customerIds, bool $confirm, array $numbers = []): array
     {
         $ids = array_flip(array_map('intval', $customerIds));
         if ($ids === []) {
@@ -187,6 +189,9 @@ final class AdminRaffleManage
         }
 
         $locked = $this->raffleNumbers->lockedNumbers($raffle, $customerIds);
+        if ($numbers !== []) {
+            $locked = array_values(array_intersect($locked, $numbers));
+        }
         if ($locked !== []) {
             $locked = $raffle->takenNumbers()
                 ->where('situation', Raffle::RESERVED)
@@ -198,7 +203,7 @@ final class AdminRaffleManage
                 ->all();
         }
 
-        return ['changed' => $this->raffleNumbers->cancel($raffle, $customerIds, $locked), 'locked' => $locked];
+        return ['changed' => $this->raffleNumbers->cancel($raffle, $customerIds, $locked, $numbers), 'locked' => $locked];
     }
 
     /**

@@ -2650,6 +2650,40 @@ button.adm-chip {
     color: var(--st-pending);
 }
 
+.adm-num-chip--removable {
+    gap: 2px;
+    padding-right: 2px;
+}
+
+.adm-num-chip__x {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: inherit;
+    font-size: 0.875rem;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.6;
+}
+
+.adm-num-chip__x:hover,
+.adm-num-chip__x:focus-visible {
+    background: var(--st-pending);
+    color: #fff;
+    opacity: 1;
+}
+
+.adm-num-chip__x:disabled {
+    cursor: not-allowed;
+    opacity: 0.3;
+}
+
 .adm-num-chip--picked {
     border-color: var(--brand-600);
     background: var(--brand-50);

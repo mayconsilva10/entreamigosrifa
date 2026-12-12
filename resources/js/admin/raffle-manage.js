@@ -361,6 +361,36 @@ export default function raffleManage({ t, tc, locale }) {
                 this.$store.toast.success(json.message);
             },
 
+            async cancelNumber(buyer, n) {
+                if (this.busy || !buyer || !buyer._pend[n]) {
+                    return;
+                }
+                const ok = await this.$store.confirm.ask({
+                    title: t('manage_cancel_number_title', { number: this.label(n) }),
+                    message: t('manage_cancel_number_text', { number: this.label(n), who: buyer.name, amount: this.money(this.price) }),
+                    confirmLabel: t('manage_cancel_number_ok'),
+                    cancelLabel: t('manage_back'),
+                    danger: true,
+                });
+                if (!ok) {
+                    return;
+                }
+
+                this.busy = true;
+                const body = new FormData();
+                body.append('customers[]', buyer.id);
+                body.append('numbers[]', n);
+                const { ok: success, json } = await this.post(this.endpoints.cancel, body);
+                this.busy = false;
+
+                if (!success) {
+                    this.$store.toast.error(json.message || t('error_generic'));
+                    return;
+                }
+                this.highlight([buyer.id]);
+                this.$store.toast.success(json.message);
+            },
+
             /* ---------- Bilhetes ---------- */
             statusOf(n) {
                 return this.status[n - 1] ?? 'U';

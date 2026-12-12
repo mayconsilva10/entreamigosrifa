@@ -686,7 +686,12 @@ class RaffleController extends PanelController
         }
 
         $ids = array_values(array_filter(array_map('intval', (array) ($request->input('customers') ?? $request->input('idCustomer')))));
-        ['changed' => $changed, 'locked' => $locked] = $manage->changeReserved($raffle, $ids, $confirm);
+        $numbers = $confirm ? [] : array_values(array_filter(array_map('intval', (array) $request->input('numbers', []))));
+        if ($numbers !== [] && count($ids) !== 1) {
+            $numbers = [];
+            $ids = [];
+        }
+        ['changed' => $changed, 'locked' => $locked] = $manage->changeReserved($raffle, $ids, $confirm, $numbers);
         $key = $confirm ? 'confirmed' : 'cancelled';
         $lockedMessage = $locked === [] ? null : trans_choice('admin.manage.toast.locked_payment', count($locked), ['numbers' => implode(', ', $locked)]);
 
