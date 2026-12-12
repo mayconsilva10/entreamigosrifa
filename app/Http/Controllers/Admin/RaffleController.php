@@ -14,6 +14,7 @@ use App\Services\AdminRafflePayments;
 use App\Services\Gateways\MercadoPagoGateway;
 use App\Services\Gateways\PaymentGateways;
 use App\Services\LoteriaFederal;
+use App\Services\MercadoPago;
 use App\Services\NumberPaymentSync;
 use App\Services\RaffleNumbers;
 use App\Support\AdminUi;
@@ -124,6 +125,7 @@ class RaffleController extends PanelController
                     .'<i class="bi bi-plus-lg" aria-hidden="true"></i>'.e(__('admin.nav.new_raffle')).'</a>',
             ]),
             'flash' => $this->status($request),
+            'release_banner' => $this->releaseBanner(),
             'toolbar' => $result['owned'] === 0 ? '' : $this->toolbar($result, $filters),
             'body' => $body,
             'pagination' => $this->pagination(url('/admin/sortition'), $filters, $result['total'], $result['page'], $result['per_page']),
@@ -232,9 +234,27 @@ class RaffleController extends PanelController
                 .'<span class="visually-hidden"> '.$issuesText.'</span></a>'
             : '';
 
+        // Rifa aguardando liberação (e não suspensa): o botão principal leva direto ao pagamento
+        $payable = $raffle->status === Raffle::STATUS_AWAITING_PAYMENT && ! $raffle->isSuspended();
+        $manageUrl = url('/admin/sortition/'.$raffle->id.'/listSortition');
+        $releaseAmount = $payable ? Money::format(MercadoPago::releaseAmount($raffle), PlatformSetting::FEE_CURRENCY) : '';
+
+        $primaryAction = $payable
+            ? '<a class="adm-btn adm-btn--primary adm-btn--sm adm-rl__manage adm-rl__pay" href="'.e(url('/admin/'.$raffle->id.'/checkout')).'"'
+                .' aria-label="'.$this->placeholderSafe(__('admin.raffles.row.pay_label', ['title' => $raffle->title, 'amount' => $releaseAmount])).'">'
+                .'<i class="bi bi-credit-card" aria-hidden="true"></i>'.e(__('admin.raffles.row.pay', ['amount' => $releaseAmount])).'</a>'
+                .'<a class="adm-icon-btn adm-rl__more" href="'.e($manageUrl).'" aria-label="'.$this->placeholderSafe(__('admin.raffles.row.manage_label', ['title' => $raffle->title])).'"'
+                .' title="'.e(__('admin.raffles.row.manage')).'"><i class="bi bi-sliders" aria-hidden="true"></i></a>'
+            : '<a class="adm-btn adm-btn--primary adm-btn--sm adm-rl__manage" href="'.e($manageUrl).'">'
+                .'<i class="bi bi-sliders" aria-hidden="true"></i>'.e(__('admin.raffles.row.manage')).'</a>';
+
         return LegacyView::render('admin/modules/sortition/row', [
             // Antes do título: um título com "{{issues}}" não pode receber o badge
             'issues' => $issues,
+            'primary_action' => $primaryAction,
+            'release_hint' => $payable
+                ? '<span class="adm-rl__sub">'.e(__('admin.raffles.row.release_fee', ['amount' => $releaseAmount])).'</span>'
+                : '',
             'id' => $raffle->id,
             'title' => e($raffle->title),
             'code' => e($raffle->share_code),
@@ -242,7 +262,7 @@ class RaffleController extends PanelController
             'short_url' => e(preg_replace('#^https?://#', '', $shareUrl)),
             'preview_base' => e(url('/admin/sortition/viewSortition').'/'),
             'photo' => e(Media::exists($photo) ? Media::url($photo) : url('storage/images/system/default-placeholder.png')),
-            'manage' => e(url('/admin/sortition/'.$raffle->id.'/listSortition')),
+            'manage' => e($manageUrl),
             'copy_label' => e(__('admin.raffles.row.copy_link', ['title' => $raffle->title])),
             'more_label' => e(__('admin.raffles.row.more', ['title' => $raffle->title])),
             'badge' => AdminUi::badge(AdminUi::raffleBadgeKey($raffle)),
@@ -263,6 +283,51 @@ class RaffleController extends PanelController
                 : '',
             'menu' => $menu,
         ]);
+    }
+
+    /** Aviso no topo da lista quando há rifa aguardando liberação: com uma rifa, leva direto ao pagamento dela. */
+    private function releaseBanner(): string
+    {
+        $awaiting = Raffle::query()
+            ->where('customer_id', $this->customer()->id)
+            ->where('status', Raffle::STATUS_AWAITING_PAYMENT)
+            ->notSuspended()
+            ->latest('id')
+            ->get();
+
+        if ($awaiting->isEmpty()) {
+            return '';
+        }
+
+        if ($awaiting->count() === 1) {
+            $raffle = $awaiting->first();
+            $amount = Money::format(MercadoPago::releaseAmount($raffle), PlatformSetting::FEE_CURRENCY);
+            $title = __('admin.raffles.release.title_one', ['title' => $raffle->title]);
+            $text = __('admin.raffles.release.text_one', ['amount' => $amount]);
+            $cta = __('admin.raffles.release.cta_one', ['amount' => $amount]);
+            $link = url('/admin/'.$raffle->id.'/checkout');
+        } else {
+            $title = __('admin.raffles.release.title_many', ['count' => AdminUi::integer($awaiting->count())]);
+            $text = __('admin.raffles.release.text_many');
+            $cta = __('admin.raffles.release.cta_many');
+            $link = url('/admin/sortition?status=aguardando');
+        }
+
+        return '<section class="adm-card adm-release" aria-labelledby="adm-release-title">'
+            .'<span class="adm-release__icon" aria-hidden="true"><i class="bi bi-rocket-takeoff"></i></span>'
+            .'<div class="adm-release__body">'
+            .'<h2 class="adm-release__title" id="adm-release-title">'.$this->placeholderSafe($title).'</h2>'
+            .'<p class="adm-release__text">'.e($text).'</p>'
+            .'<p class="adm-release__steps"><i class="bi bi-shield-check" aria-hidden="true"></i>'.e(__('admin.raffles.release.steps')).'</p>'
+            .'</div>'
+            .'<a class="adm-btn adm-btn--primary adm-release__cta" href="'.e($link).'"><i class="bi bi-credit-card" aria-hidden="true"></i>'.e($cta).'</a>'
+            .'</section>';
+    }
+
+    /** Escapa o texto e as chaves, para um título com "{{...}}" não ser trocado por outro placeholder do LegacyView. */
+    private function placeholderSafe(string $text): string
+    {
+        return strtr(e($text), ['{' => '&#123;', '}' => '&#125;']);
     }
 
     public function create(Request $request): string

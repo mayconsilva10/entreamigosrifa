@@ -10,7 +10,7 @@
       </div>
     </div>
   </td>
-  <td class="adm-rl__status" data-label="{{t:admin.raffles.table.status}}">{{badge}}</td>
+  <td class="adm-rl__status" data-label="{{t:admin.raffles.table.status}}">{{badge}}{{release_hint}}</td>
   <td class="is-num" data-label="{{t:admin.raffles.table.price}}">{{price}}</td>
   <td class="adm-rl__sold" data-label="{{t:admin.raffles.table.sold}}">
     <span class="adm-num"><strong>{{sold}}</strong>/{{total}}</span>
@@ -25,7 +25,7 @@
     {{draw_relative}}
   </td>
   <td class="adm-rl__actions">
-    <a class="adm-btn adm-btn--primary adm-btn--sm adm-rl__manage" href="{{manage}}"><i class="bi bi-sliders" aria-hidden="true"></i>{{t:admin.raffles.row.manage}}</a>
+    {{primary_action}}
     <div class="dropdown">
       <button type="button" class="adm-icon-btn adm-rl__more" data-bs-toggle="dropdown" aria-expanded="false" aria-label="{{more_label}}" title="{{more_label}}">
         <i class="bi bi-three-dots" aria-hidden="true"></i>

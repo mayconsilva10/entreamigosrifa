@@ -1,5 +1,6 @@
 {{header}}
 {{flash}}
+{{release_banner}}
 
 <div class="adm-raffles" x-data="raffleList" data-share-base="{{share_base}}" data-link-endpoint="{{link_endpoint}}" data-link-max="{{link_max}}"
      @keydown.escape.window="closeDialog()">

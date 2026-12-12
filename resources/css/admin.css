@@ -2121,6 +2121,78 @@
     vertical-align: middle;
 }
 
+.adm-rl__actions > .adm-icon-btn {
+    vertical-align: middle;
+}
+
+.adm-rl__status .adm-rl__sub {
+    margin-top: 4px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Aviso de rifa aguardando liberação (Minhas Rifas) */
+.adm-release {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 16px;
+    align-items: center;
+    margin-bottom: 16px;
+    padding: 20px;
+    border: 1px solid color-mix(in srgb, var(--brand-600) 30%, var(--border));
+    background: linear-gradient(120deg, var(--brand-50), var(--surface) 70%);
+}
+
+.adm-release__icon {
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    border-radius: 999px;
+    background: var(--brand-600);
+    color: #fff;
+    font-size: 1.375rem;
+}
+
+.adm-release__title {
+    margin: 0 0 4px;
+    color: var(--ink-900);
+    font-size: 1.0625rem;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+.adm-release__text {
+    margin: 0 0 6px;
+    color: var(--ink-600);
+    font-size: 0.875rem;
+}
+
+.adm-release__steps {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    color: var(--success);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.adm-release__cta {
+    grid-column: 1 / -1;
+    justify-content: center;
+}
+
+@media (min-width: 768px) {
+    .adm-release {
+        grid-template-columns: auto minmax(0, 1fr) auto;
+    }
+
+    .adm-release__cta {
+        grid-column: auto;
+        white-space: nowrap;
+    }
+}
+
 .adm-rl__row.is-updated td {
     animation: adm-row-flash 1.6s var(--ease);
 }

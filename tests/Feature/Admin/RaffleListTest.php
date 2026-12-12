@@ -76,6 +76,32 @@ class RaffleListTest extends TestCase
         $this->assertStringContainsString('Mostrando 1–4 de 4', $html);
     }
 
+    public function test_awaiting_raffle_shows_release_banner_and_pay_button(): void
+    {
+        $this->seedRaffles();
+        $awaiting = Raffle::query()->where('share_code', 'tv-55')->firstOrFail();
+        $checkoutUrl = url('/admin/'.$awaiting->id.'/checkout');
+
+        $html = $this->list();
+
+        $this->assertStringContainsString('class="adm-card adm-release"', $html);
+        $this->assertStringContainsString('Falta só um passo para publicar “Smart TV”', $html);
+        // Aviso + botão da linha + item "Pagar liberação" do menu
+        $this->assertSame(3, substr_count($html, 'href="'.$checkoutUrl.'"'));
+        $this->assertSame(1, substr_count($html, 'adm-rl__pay'));
+    }
+
+    public function test_release_banner_lists_several_awaiting_and_hides_without_any(): void
+    {
+        Raffle::factory()->awaitingPayment()->count(2)->create(['customer_id' => $this->owner->id]);
+
+        $this->assertStringContainsString('2 rifas aguardando liberação', $this->list());
+
+        Raffle::query()->update(['status' => Raffle::STATUS_ACTIVE]);
+
+        $this->assertStringNotContainsString('adm-release', $this->list());
+    }
+
     public function test_filters_by_status(): void
     {
         $this->seedRaffles();
