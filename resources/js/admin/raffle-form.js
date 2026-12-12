@@ -181,21 +181,45 @@ export default function raffleForm({ t, locale }) {
                 }
                 this.max = String(max);
             },
-            get drawLabel() {
+            /** Data do sorteio validada, ou null. */
+            get drawDateValue() {
                 if (!this.drawDate) {
-                    return '';
+                    return null;
                 }
                 const date = new Date(this.drawDate);
-                if (Number.isNaN(date.getTime())) {
-                    return '';
+                return Number.isNaN(date.getTime()) ? null : date;
+            },
+            /** Dias de hoje até o sorteio (negativo = passado). */
+            get drawDays() {
+                const date = this.drawDateValue;
+                if (!date) {
+                    return null;
                 }
                 const today = new Date();
                 today.setHours(0, 0, 0, 0);
                 const day = new Date(date);
                 day.setHours(0, 0, 0, 0);
-                const days = Math.round((day - today) / DAY);
-                const when = days < 0 ? t('form_date_past') : relative.format(days, 'day');
-                return `${dateFormat.format(date)} · ${when}`;
+                return Math.round((day - today) / DAY);
+            },
+            get drawPast() {
+                return this.drawDays !== null && this.drawDays < 0;
+            },
+            get drawDateText() {
+                return this.drawDateValue ? dateFormat.format(this.drawDateValue) : '';
+            },
+            /** "em 42 dias", "amanhã" ou "data no passado". */
+            get drawWhen() {
+                if (this.drawDays === null) {
+                    return '';
+                }
+                return this.drawPast ? t('form_date_past') : relative.format(this.drawDays, 'day');
+            },
+            get drawLabel() {
+                return this.drawDateText ? `${this.drawDateText} · ${this.drawWhen}` : '';
+            },
+            /** Capa do resumo: primeira foto nova ou já salva. */
+            get coverUrl() {
+                return this.files[0]?.url || this.photos[0]?.url || '';
             },
 
             /* ---------- Fotos ---------- */

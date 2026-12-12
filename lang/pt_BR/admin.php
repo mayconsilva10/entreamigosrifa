@@ -515,6 +515,7 @@ return [
             'draw' => 'Sorteio',
             'model' => 'Modelo',
             'limit' => 'Limite por reserva',
+            'untitled' => 'Rifa sem título',
         ],
         'photos' => [
             'deleted' => 'Foto removida.',

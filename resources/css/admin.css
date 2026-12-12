@@ -3668,46 +3668,204 @@ textarea.adm-input {
     display: block;
 }
 
-.adm-summary__formula {
-    margin: 0 0 12px;
-    padding: 10px 12px;
+.adm-summary__raffle {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+}
+
+.adm-summary__cover {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    overflow: hidden;
     border-radius: var(--radius);
-    background: var(--surface-2);
+    background: var(--brand-50);
+    color: var(--brand-text);
+    font-size: 1.5rem;
+}
+
+.adm-summary__cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.adm-summary__raffle-text {
+    min-width: 0;
+}
+
+.adm-summary__raffle-title {
+    display: -webkit-box;
+    margin: 0 0 2px;
+    overflow: hidden;
     color: var(--ink-900);
-    font-size: 0.875rem;
+    font-weight: 700;
+    line-height: 1.3;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+}
+
+.adm-summary__raffle-title.is-empty {
+    color: var(--ink-600);
+    font-weight: 500;
+    font-style: italic;
+}
+
+.adm-summary__formula {
+    margin: 0;
+    color: var(--ink-600);
+    font-size: 0.8125rem;
     font-variant-numeric: tabular-nums;
 }
 
-.adm-summary__list {
+.adm-summary__hero {
     display: grid;
-    gap: 10px;
-    margin: 0 0 12px;
+    gap: 2px;
+    margin-bottom: 12px;
+    padding: 14px 16px;
+    border-radius: var(--radius);
+    background: var(--brand-50);
 }
 
+.adm-summary__hero-label {
+    color: var(--brand-text);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.adm-summary__hero-value {
+    color: var(--ink-900);
+    font-size: 1.625rem;
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: -0.01em;
+    font-variant-numeric: tabular-nums;
+}
+
+.adm-summary__receipt {
+    display: grid;
+    gap: 8px;
+    margin: 0 0 14px;
+    padding: 0 4px 14px;
+    border-bottom: 1px solid var(--border);
+}
+
+.adm-summary__receipt > div,
 .adm-summary__list > div {
     display: flex;
-    flex-wrap: wrap;
+    align-items: baseline;
     justify-content: space-between;
-    gap: 4px 12px;
+    gap: 12px;
 }
 
-.adm-summary__list dt {
+.adm-summary__receipt dt {
     color: var(--ink-600);
     font-size: 0.8125rem;
     font-weight: 500;
 }
 
+.adm-summary__receipt dd {
+    margin: 0;
+    color: var(--ink-600);
+    font-size: 0.875rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.adm-summary__receipt .adm-summary__net {
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+}
+
+.adm-summary__receipt .adm-summary__net dt,
+.adm-summary__receipt .adm-summary__net dd {
+    color: var(--ink-900);
+    font-size: 0.9375rem;
+    font-weight: 700;
+}
+
+.adm-summary__list {
+    display: grid;
+    gap: 12px;
+    margin: 0 0 14px;
+    padding: 0 4px;
+}
+
+.adm-summary__list > div {
+    align-items: flex-start;
+}
+
+.adm-summary__list dt {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    color: var(--ink-600);
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.adm-summary__list dt .bi {
+    color: var(--brand-text);
+    font-size: 0.9375rem;
+}
+
 .adm-summary__list dd {
+    display: grid;
+    justify-items: end;
+    gap: 4px;
     margin: 0;
     color: var(--ink-900);
     font-size: 0.875rem;
     font-weight: 600;
-    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
     text-align: right;
+    font-variant-numeric: tabular-nums;
 }
 
-.adm-summary__big {
-    font-size: 1.125rem !important;
+.adm-summary__list dd .is-muted {
+    color: var(--ink-600);
+    font-weight: 500;
+}
+
+.adm-summary__when {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--ink-600);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.adm-summary__when.is-past {
+    background: var(--danger-bg);
+    color: var(--danger);
+}
+
+.adm-summary__note {
+    display: flex;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--ink-600);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+}
+
+.adm-summary__note .bi {
+    flex: none;
+    margin-top: 1px;
+}
+
+.adm-summary__note p {
+    margin: 0;
 }
 
 @media (min-width: 992px) {

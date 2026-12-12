@@ -167,9 +167,40 @@ class Customer extends Authenticatable
         return trim($parts[0].' '.($parts[1] ?? ''));
     }
 
+    /** Foto enviada pelo dono ou, sem foto, um avatar com as iniciais. */
     public function photoUrl(): string
     {
-        return Media::url($this->photo, 'storage/images/profile/profile_default.png');
+        if (empty($this->photo)) {
+            return $this->initialsAvatarUrl();
+        }
+
+        return Media::url($this->photo);
+    }
+
+    /** Iniciais para o avatar (até 2 letras). */
+    public function initials(): string
+    {
+        $parts = preg_split('/\s+/', trim((string) $this->name), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $initials = mb_substr($parts[0] ?? '', 0, 1).(count($parts) > 1 ? mb_substr((string) end($parts), 0, 1) : '');
+
+        if ($initials === '') {
+            $initials = mb_substr((string) $this->email, 0, 1);
+        }
+
+        return mb_strtoupper($initials !== '' ? $initials : '?');
+    }
+
+    /** SVG em data URI: círculo na cor da marca com as iniciais em branco. */
+    public function initialsAvatarUrl(): string
+    {
+        $svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+            .'<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#4338ca"/></linearGradient></defs>'
+            .'<rect width="64" height="64" fill="url(#g)"/>'
+            .'<text x="50%" y="50%" dy=".35em" text-anchor="middle" fill="#fff" font-family="Inter,Segoe UI,Roboto,Arial,sans-serif" font-size="26" font-weight="600">'
+            .htmlspecialchars($this->initials(), ENT_QUOTES | ENT_XML1, 'UTF-8')
+            .'</text></svg>';
+
+        return 'data:image/svg+xml;base64,'.base64_encode($svg);
     }
 
     public function formattedPhone(): string

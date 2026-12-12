@@ -515,6 +515,7 @@ return [
             'draw' => 'Draw',
             'model' => 'Model',
             'limit' => 'Limit per reservation',
+            'untitled' => 'Untitled raffle',
         ],
         'photos' => [
             'deleted' => 'Photo removed.',

@@ -370,35 +370,59 @@
         <i class="bi bi-chevron-down" aria-hidden="true"></i>
       </button>
       <div class="adm-summary__body" id="adm-summary-body" :class="summaryOpen && 'is-open'">
-        <p class="adm-summary__formula is-num" x-text="$t('form_summary_formula', { count: int(totalInt), price: money(priceValue) })"></p>
-        <dl class="adm-summary__list">
+        <div class="adm-summary__raffle">
+          <div class="adm-summary__cover">
+            <img x-show="coverUrl" :src="coverUrl" alt="" x-cloak>
+            <i class="bi bi-gift" aria-hidden="true" x-show="!coverUrl"></i>
+          </div>
+          <div class="adm-summary__raffle-text">
+            <p class="adm-summary__raffle-title" x-show="title.trim()" x-text="title" x-cloak></p>
+            <p class="adm-summary__raffle-title is-empty" x-show="!title.trim()">{{t:admin.raffle_form.summary.untitled}}</p>
+            <p class="adm-summary__formula is-num" x-text="$t('form_summary_formula', { count: int(totalInt), price: money(priceValue) })"></p>
+          </div>
+        </div>
+
+        <div class="adm-summary__hero">
+          <span class="adm-summary__hero-label">{{t:admin.raffle_form.summary.potential}}</span>
+          <strong class="adm-summary__hero-value is-num" x-text="money(potential)"></strong>
+        </div>
+
+        <dl class="adm-summary__receipt" x-show="showFee">
           <div>
-            <dt>{{t:admin.raffle_form.summary.potential}}</dt>
-            <dd class="is-num adm-summary__big" x-text="money(potential)"></dd>
-          </div>
-          <div x-show="showFee">
             <dt>{{t:admin.raffle_form.summary.fee}}</dt>
-            <dd class="is-num" x-text="money(releaseCost)"></dd>
+            <dd class="is-num" x-text="'− ' + money(releaseCost)"></dd>
           </div>
-          <div x-show="showFee">
+          <div class="adm-summary__net">
             <dt>{{t:admin.raffle_form.summary.net}}</dt>
             <dd class="is-num" x-text="money(potential - releaseCost)"></dd>
           </div>
+        </dl>
+
+        <dl class="adm-summary__list">
           <div>
-            <dt>{{t:admin.raffle_form.summary.draw}}</dt>
-            <dd x-text="drawLabel || $t('form_date_empty')"></dd>
+            <dt><i class="bi bi-calendar-event" aria-hidden="true"></i>{{t:admin.raffle_form.summary.draw}}</dt>
+            <dd>
+              <span x-text="drawDateText || $t('form_date_empty')" :class="!drawDateText && 'is-muted'"></span>
+              <span class="adm-summary__when" x-show="drawWhen" x-text="drawWhen" :class="drawPast && 'is-past'" x-cloak></span>
+            </dd>
           </div>
           <div>
-            <dt>{{t:admin.raffle_form.summary.model}}</dt>
+            <dt><i class="bi bi-shuffle" aria-hidden="true" x-show="mode === 'random'"></i><i class="bi bi-grid-3x3-gap" aria-hidden="true" x-show="mode !== 'random'" x-cloak></i>{{t:admin.raffle_form.summary.model}}</dt>
             <dd x-text="mode === 'random' ? $t('form_summary_model_random') : $t('form_summary_model_pick')"></dd>
           </div>
           <div x-show="limitLabel" x-cloak>
-            <dt>{{t:admin.raffle_form.summary.limit}}</dt>
+            <dt><i class="bi bi-sliders" aria-hidden="true"></i>{{t:admin.raffle_form.summary.limit}}</dt>
             <dd class="is-num" x-text="limitLabel"></dd>
           </div>
         </dl>
-        <p class="adm-hint" x-show="showFee" x-text="$t('form_summary_fee_hint', { fee: feeMoney(fee) })"></p>
-        <p class="adm-hint" x-show="showFee && feeRulesHint" x-text="feeRulesHint"></p>
+
+        <div class="adm-summary__note" x-show="showFee">
+          <i class="bi bi-info-circle" aria-hidden="true"></i>
+          <p>
+            <span x-text="$t('form_summary_fee_hint', { fee: feeMoney(fee) })"></span>
+            <span x-show="feeRulesHint" x-text="feeRulesHint"></span>
+          </p>
+        </div>
       </div>
     </div>
   </aside>
