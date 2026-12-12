@@ -19,7 +19,7 @@
       <span class="adm-stackbar__seg adm-stackbar__seg--reserved" style="width: {{reserved_pct}}%"></span>
     </span>
   </td>
-  <td class="is-num" data-label="{{t:admin.raffles.table.pending}}">{{pending}}</td>
+  <td class="is-num" data-label="{{t:admin.raffles.table.pending}}">{{pending}}{{issues}}</td>
   <td class="adm-rl__draw" data-label="{{t:admin.raffles.table.draw}}">
     <span class="adm-num">{{draw_date}}</span>
     {{draw_relative}}

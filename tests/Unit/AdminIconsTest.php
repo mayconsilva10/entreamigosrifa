@@ -19,9 +19,12 @@ class AdminIconsTest extends TestCase
 
         $sources = [
             resource_path('templates/default/admin'),
+            resource_path('templates/default/platform'),
             resource_path('js/admin'),
             resource_path('js/admin.js'),
             app_path('Http/Controllers/Admin'),
+            app_path('Http/Controllers/Platform'),
+            app_path('Http/Controllers/BasePanelController.php'),
             app_path('Support/AdminUi.php'),
             app_path('Services'),
         ];

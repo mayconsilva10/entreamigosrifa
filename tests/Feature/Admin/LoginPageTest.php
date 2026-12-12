@@ -46,13 +46,35 @@ class LoginPageTest extends TestCase
         $this->post('/admin/login', ['email' => 'dono@example.com', 'password' => 'segredo123'])->assertRedirect('/admin');
     }
 
-    public function test_register_flow_is_unchanged(): void
+    public function test_register_signs_the_new_account_in(): void
     {
         $this->post('/newCustomer', ['username' => 'Maria', 'email' => 'maria@example.com', 'phone' => '(18) 99999-1234', 'password' => 'segredo123'])
-            ->assertRedirect('/admin/login?status=created');
+            ->assertRedirect('/admin');
         $this->assertDatabaseHas('customers', ['email' => 'maria@example.com', 'phone' => '18999991234']);
+        $this->assertAuthenticatedAs(Customer::query()->where('email', 'maria@example.com')->first(), 'admin');
 
-        $this->get('/admin/login?status=created')->assertSee('Conta criada!');
+        $this->get('/admin/login?status=created')->assertRedirect('/admin'); // já logada: o guest manda para o painel
+    }
+
+    public function test_register_completes_phone_only_customer_and_signs_in(): void
+    {
+        $visitor = Customer::factory()->create(['email' => null, 'phone' => '18999995555', 'password' => null]);
+
+        $this->post('/newCustomer', ['username' => 'João', 'email' => 'joao@example.com', 'phone' => '(18) 99999-5555', 'password' => 'segredo123'])
+            ->assertRedirect('/admin');
+
+        $this->assertSame('joao@example.com', $visitor->fresh()->email);
+        $this->assertAuthenticatedAs($visitor->fresh(), 'admin');
+    }
+
+    public function test_duplicated_register_opens_register_tab(): void
+    {
+        Customer::factory()->create(['email' => 'maria@example.com']);
+
+        $this->post('/newCustomer', ['username' => 'Maria', 'email' => 'maria@example.com', 'password' => 'segredo123'])
+            ->assertRedirect('/admin/login?status=duplicated');
+        $this->assertGuest('admin');
+
         $this->get('/admin/login?status=duplicated')->assertSee('data-tab="register"', false);
     }
 

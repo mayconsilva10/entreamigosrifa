@@ -4,6 +4,7 @@
   {{menu}}
 
   <div class="adm-shell__body">
+    {{banner}}
     {{menu_top}}
 
     <main id="adm-main" class="adm-main" tabindex="-1">

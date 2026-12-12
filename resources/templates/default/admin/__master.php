@@ -4,8 +4,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="{{t:admin.meta_description}}">
-  <meta name="robots" content="noindex, nofollow">
+  <meta name="description" content="{{meta_description}}">
+  <meta name="robots" content="{{robots}}">
   <meta name="color-scheme" content="light dark">
 
   <title>{{title}}</title>
@@ -33,7 +33,7 @@
   {{viteAssets}}
 </head>
 
-<body class="adm-body">
+<body class="adm-body"{{body_attrs}}>
   {{content}}
 
   <script src="/vendor/bootstrap/js/bootstrap.bundle.min.js"></script>

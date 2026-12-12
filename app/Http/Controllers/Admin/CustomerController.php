@@ -3,8 +3,15 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Models\Customer;
+use App\Models\GatewayAccount;
 use App\Models\Transaction;
 use App\Services\AdminPaymentHistory;
+use App\Services\Gateways\GatewayConnection;
+use App\Services\Gateways\MercadoPagoGateway;
+use App\Services\Gateways\PaymentGateway;
+use App\Services\Gateways\PaymentGateways;
+use App\Services\MercadoPago;
+use App\Services\MercadoPagoOAuth;
 use App\Support\AdminUi;
 use App\Support\LegacyView;
 use App\Support\Media;
@@ -12,6 +19,7 @@ use App\Support\Money;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Lang;
 
 /**
  * Configurações da conta do dono da rifa (perfil, senha, pagamentos, redes sociais, notificações, histórico de pagamentos).
@@ -32,9 +40,6 @@ class CustomerController extends PanelController
     /** Tipos de chave Pix aceitos. */
     public const PIX_TYPES = ['random', 'email', 'phone', 'document'];
 
-    /** Tipos de conta bancária aceitos. */
-    public const ACCOUNT_TYPES = ['checkingAccount', 'savingAccount'];
-
     /** Redes sociais: chave => [ícone, tipo do input]. */
     private const SOCIAL = [
         'whats_group' => ['bi-whatsapp', 'url'],
@@ -52,11 +57,25 @@ class CustomerController extends PanelController
             'updated' => 'success', 'duplicated' => 'danger', 'password_not_updated' => 'danger', 'password_empty' => 'danger',
             'payments_updated' => 'success', 'social_updated' => 'success', 'profile_updated' => 'success',
             'notification_updated' => 'success', 'password_updated' => 'success',
+            'mp_connected' => 'success', 'mp_connect_failed' => 'danger', 'mp_disconnected' => 'success',
+            'mp_connected_other_account' => 'danger', 'mp_disconnect_pending' => 'danger', 'mp_token_invalid' => 'danger', 'mp_token_connected' => 'success',
+            'gateway_activated' => 'success', 'gateway_activate_failed' => 'danger', 'gateway_connected' => 'success',
+            'gateway_key_invalid' => 'danger', 'gateway_disconnected' => 'success', 'gateway_disconnect_pending' => 'danger',
         ];
 
         $messages = [];
         foreach ($types as $key => $type) {
             $messages[$key] = [$type, e(__('admin.settings.flash.'.$key))];
+        }
+
+        // Desconectar com Pix/Checkout ainda pagável: o dono confirma de propósito
+        $messages['mp_disconnect_pending'][1] .= ' <button type="submit" form="mp-disconnect-confirm" class="adm-btn adm-btn--ghost adm-btn--sm">'
+            .e(__('admin.settings.mp.disconnect_anyway')).'</button>';
+
+        $gateway = (string) $request->query('gateway', '');
+        if (app(PaymentGateways::class)->has($gateway)) {
+            $messages['gateway_disconnect_pending'][1] .= ' <button type="submit" form="gw-disconnect-confirm-'.e($gateway).'" class="adm-btn adm-btn--ghost adm-btn--sm">'
+                .e(__('admin.settings.mp.disconnect_anyway')).'</button>';
         }
 
         return $this->statusMessage($request, $messages);
@@ -202,31 +221,18 @@ class CustomerController extends PanelController
         return redirect('/admin/customer/notification?status=notification_updated');
     }
 
-    public function payment(Request $request): string
+    public function payment(Request $request, MercadoPagoOAuth $oauth, PaymentGateways $gateways): string
     {
-        $settings = $this->customer()->settingsArray()['payments'];
+        $customer = $this->customer();
+        $settings = $customer->settingsArray()['payments'];
         $typeKey = in_array($settings['pix']['type_key'], self::PIX_TYPES, true) ? $settings['pix']['type_key'] : '';
-        $bank = $settings['bank'];
 
         $pixOptions = '';
         foreach (self::PIX_TYPES as $type) {
             $pixOptions .= '<option value="'.$type.'"'.($type === $typeKey ? ' selected' : '').'>'.e(__('admin.settings.pix.types.'.$type)).'</option>';
         }
 
-        $bankOptions = '';
-        foreach (config('banks', []) as $code => $name) {
-            $value = $code.' - '.$name;
-            $bankOptions .= '<option value="'.e($value).'"'.($value === $bank['bank'] ? ' selected' : '').'>'.e($value).'</option>';
-        }
-        // Banco salvo que não está na lista continua visível
-        if ($bank['bank'] !== '' && ! str_contains($bankOptions, 'value="'.e($bank['bank']).'"')) {
-            $bankOptions .= '<option value="'.e($bank['bank']).'" selected>'.e($bank['bank']).'</option>';
-        }
-
-        $accountOptions = '';
-        foreach (self::ACCOUNT_TYPES as $type) {
-            $accountOptions .= '<option value="'.$type.'"'.($type === $bank['type_account'] ? ' selected' : '').'>'.e(__('admin.settings.bank.types.'.$type)).'</option>';
-        }
+        $gatewayList = $this->gatewayCards($customer, $gateways).$this->activeGatewaySelector($customer, $gateways);
 
         $content = LegacyView::render('admin/modules/customers/settings/payment', [
             'pix' => LegacyView::render('admin/modules/customers/settings/payments/pix', [
@@ -234,25 +240,179 @@ class CustomerController extends PanelController
                 'pix_key' => e($settings['pix']['pix_key']),
                 'options' => $pixOptions,
             ]),
-            // O access token nunca volta para a tela: só um hash para saber se mudou
-            'mercado_pago' => LegacyView::render('admin/modules/customers/settings/payments/mercado_pago', [
-                'access_token' => hash('sha256', $settings['mercado_pago']['access_token']),
-                'public_key' => e($settings['mercado_pago']['public_key']),
-                'token_state' => $settings['mercado_pago']['access_token'] !== ''
-                    ? '<span class="adm-badge adm-badge--paid"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>'.e(__('admin.settings.mp.token_saved')).'</span>'
-                    : '<span class="adm-badge adm-badge--neutral">'.e(__('admin.settings.mp.token_empty')).'</span>',
-            ]),
-            'bank' => LegacyView::render('admin/modules/customers/settings/payments/bank_account', [
-                'banks' => $bankOptions,
-                'account_types' => $accountOptions,
-                'holder' => e($bank['holder']),
-                'document' => e($bank['document']),
-                'agency' => e($bank['agency']),
-                'account' => e($bank['account']),
-            ]),
+            'mercado_pago' => $this->mercadoPagoCard($customer, $oauth),
+            'gateway_list' => $gatewayList,
         ]);
 
         return $this->panel(__('admin.title.payments'), $this->settingsPage($request, 'payment', $content), 'settings');
+    }
+
+    /** Aviso de token recusado pelo Mercado Pago (renovação negada ou 401): os pagamentos automáticos param até reconectar. */
+    private function mercadoPagoTokenWarning(Customer $customer): string
+    {
+        if (! $customer->hasMercadoPagoTokenError()) {
+            return '';
+        }
+
+        return LegacyView::render('admin/components/notice', [
+            'tone' => 'danger',
+            'role' => 'alert',
+            'icon' => 'bi-exclamation-triangle-fill',
+            'message' => e(__('admin.settings.mp.token_error', ['date' => $customer->mp_token_error_at->translatedFormat(__('common.date_format'))])),
+        ]);
+    }
+
+    /**
+     * Card do Mercado Pago. Conectado (OAuth ou Access Token colado): conta, desconectar e "trocar token".
+     * Sem conexão: botão do OAuth quando a plataforma tem a aplicação, e o campo do Access Token (aberto quando não há OAuth).
+     * O token salvo nunca volta para a tela.
+     */
+    private function mercadoPagoCard(Customer $customer, MercadoPagoOAuth $oauth): string
+    {
+        $manualToken = $customer->settingsArray()['payments']['mercado_pago']['access_token'];
+        $viaOAuth = $customer->hasMercadoPagoConnected();
+        $connected = $viaOAuth || $manualToken !== '';
+
+        $connect = $this->mercadoPagoTokenWarning($customer);
+        if ($connected) {
+            $account = (string) $customer->mp_user_id;
+            $text = $viaOAuth
+                ? __('admin.settings.mp.connected_text', ['account' => $account])
+                : ($account !== '' ? __('admin.settings.mp.token_connected_text', ['account' => $account]) : __('admin.settings.mp.token_connected_plain'));
+            $connect .= '<div class="adm-mp-connect is-connected">'
+                .'<p><i class="bi bi-shield-check" aria-hidden="true"></i> '.e($text).'</p>'
+                .'<button type="submit" form="mp-disconnect" class="adm-btn adm-btn--ghost"><i class="bi bi-x-circle" aria-hidden="true"></i><span>'.e(__('admin.settings.mp.disconnect')).'</span></button>'
+                .'</div>';
+        } elseif ($oauth->configured()) {
+            $connect .= '<div class="adm-mp-connect">'
+                .'<p>'.e(__('admin.settings.mp.connect_text')).'</p>'
+                .'<a class="adm-btn adm-btn--primary" href="'.e(route('admin.mercadopago.connect')).'"><i class="bi bi-link-45deg" aria-hidden="true"></i><span>'.e(__('admin.settings.mp.connect')).'</span></a>'
+                .'</div>';
+        }
+
+        $form = LegacyView::render('admin/modules/customers/settings/payments/mercado_pago_token', [
+            'submit' => e($connected ? __('admin.settings.mp.token_replace') : __('admin.settings.mp.token_connect')),
+        ]);
+        $tokenForm = match (true) {
+            $viaOAuth => '',
+            $connected => '<details class="adm-mp-manual"><summary>'.e(__('admin.settings.mp.token_change')).'</summary>'.$form.'</details>',
+            $oauth->configured() => '<details class="adm-mp-manual"><summary>'.e(__('admin.settings.mp.manual')).'</summary>'.$form.'</details>',
+            default => $form,
+        };
+
+        return LegacyView::render('admin/modules/customers/settings/payments/mercado_pago', [
+            'token_state' => $connected
+                ? '<span class="adm-badge adm-badge--paid"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>'.e(__('admin.settings.mp.connected')).'</span>'
+                : '<span class="adm-badge adm-badge--neutral">'.e(__('admin.settings.mp.token_empty')).'</span>',
+            'connect' => $connect,
+            'token_form' => $tokenForm,
+        ]);
+    }
+
+    /** Um card por gateway do registro além do Mercado Pago (que tem o card próprio, com o token manual no formulário). */
+    private function gatewayCards(Customer $customer, PaymentGateways $gateways): string
+    {
+        $cards = '';
+        foreach ($gateways->allFor($customer) as $key => $gateway) {
+            if ($key !== MercadoPagoGateway::KEY) {
+                $cards .= $this->gatewayCard($customer, $gateway);
+            }
+        }
+
+        return $cards;
+    }
+
+    /** Card do gateway pelo tipo de conexão que ele declara: botão do OAuth ou campo da chave de API; estado e desconectar. */
+    private function gatewayCard(Customer $customer, PaymentGateway $gateway): string
+    {
+        $key = $gateway->key();
+        $label = $gateway->label();
+        $connected = $gateway->isConnected();
+        $account = GatewayAccount::of($customer, $key);
+        $subtitleKey = 'admin.settings.gateways.subtitles.'.$key;
+
+        $body = '';
+        if ($connected) {
+            $accountId = (string) $gateway->accountId();
+            $text = $accountId !== ''
+                ? __('admin.settings.gateways.connected_text', ['gateway' => $label, 'account' => $accountId])
+                : __('admin.settings.gateways.connected_text_plain', ['gateway' => $label]);
+            $body .= '<div class="adm-mp-connect is-connected">'
+                .'<p><i class="bi bi-shield-check" aria-hidden="true"></i> '.e($text).'</p>'
+                .'<button type="submit" form="gw-disconnect-'.e($key).'" class="adm-btn adm-btn--ghost"><i class="bi bi-x-circle" aria-hidden="true"></i><span>'.e(__('admin.settings.mp.disconnect')).'</span></button>'
+                .'</div>';
+        }
+
+        if ($gateway::connection() === GatewayConnection::ApiKey) {
+            $form = LegacyView::render('admin/modules/customers/settings/payments/gateway_api_key', [
+                'key' => e($key),
+                'hint' => e(__('admin.settings.gateways.api_key_hint', ['gateway' => $label])),
+                'submit' => e($connected ? __('admin.settings.gateways.api_key_replace') : __('admin.settings.gateways.connect', ['gateway' => $label])),
+            ]);
+            $body .= $connected
+                ? '<details class="adm-mp-manual"><summary>'.e(__('admin.settings.gateways.api_key_change')).'</summary>'.$form.'</details>'
+                : $form;
+        } elseif (! $connected) {
+            $url = $gateway->connectUrl();
+            $body .= $url === null
+                ? '<p class="adm-hint">'.e(__('admin.settings.gateways.unavailable', ['gateway' => $label])).'</p>'
+                : '<div class="adm-mp-connect"><p>'.e(__('admin.settings.gateways.connect_text', ['gateway' => $label])).'</p>'
+                    .'<a class="adm-btn adm-btn--primary" href="'.e($url).'"><i class="bi bi-link-45deg" aria-hidden="true"></i><span>'.e(__('admin.settings.gateways.connect', ['gateway' => $label])).'</span></a></div>';
+        }
+
+        $warning = $account?->token_error_at === null ? '' : LegacyView::render('admin/components/notice', [
+            'tone' => 'danger',
+            'role' => 'alert',
+            'icon' => 'bi-exclamation-triangle-fill',
+            'message' => e(__('admin.settings.gateways.credential_error', [
+                'gateway' => $label,
+                'date' => $account->token_error_at->translatedFormat(__('common.date_format')),
+            ])),
+        ]);
+
+        return LegacyView::render('admin/modules/customers/settings/payments/gateway', [
+            'key' => e($key),
+            'label' => e($label),
+            'subtitle' => e(Lang::has($subtitleKey) ? __($subtitleKey) : __('admin.settings.gateways.subtitle')),
+            'state' => $connected
+                ? '<span class="adm-badge adm-badge--paid"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>'.e(__('admin.settings.mp.connected')).'</span>'
+                : '<span class="adm-badge adm-badge--neutral">'.e(__('admin.settings.mp.token_empty')).'</span>',
+            'warning' => $warning,
+            'body' => $body,
+        ]);
+    }
+
+    /** Seletor do gateway que cobra os novos pagamentos (só aparece com mais de um gateway no registro). */
+    private function activeGatewaySelector(Customer $customer, PaymentGateways $gateways): string
+    {
+        $all = $gateways->allFor($customer);
+        if (count($all) < 2) {
+            return '';
+        }
+
+        $activeKey = $gateways->forOwner($customer)?->key();
+        $options = '';
+        $anyConnected = false;
+        foreach ($all as $key => $gateway) {
+            $connected = $gateway->isConnected();
+            $anyConnected = $anyConnected || $connected;
+            $state = match (true) {
+                $key === $activeKey => __('admin.settings.gateways.state_active'),
+                $connected => __('admin.settings.gateways.state_connected'),
+                default => __('admin.settings.gateways.state_disconnected'),
+            };
+            $options .= '<label class="adm-gw-option'.($connected ? '' : ' is-disabled').'">'
+                .'<input class="adm-check" type="radio" name="gateway" value="'.e($key).'"'.($key === $activeKey ? ' checked' : '').($connected ? '' : ' disabled').'>'
+                .'<span class="adm-gw-option__label">'.e($gateway->label()).'</span>'
+                .'<span class="adm-hint">'.e($state).'</span>'
+                .'</label>';
+        }
+
+        return LegacyView::render('admin/modules/customers/settings/payments/gateway_active', [
+            'options' => $options,
+            'empty' => $anyConnected ? '' : '<p class="adm-hint">'.e(__('admin.settings.gateways.none_connected')).'</p>',
+            'disabled' => $anyConnected ? '' : 'disabled',
+        ]);
     }
 
     public function updatePayments(Request $request): RedirectResponse
@@ -260,11 +420,26 @@ class CustomerController extends PanelController
         $customer = $this->customer();
         $settings = $customer->settingsArray();
 
-        $settings['payments']['mercado_pago']['public_key'] = trim((string) $request->input('public_key', ''));
+        if ($request->has('public_key')) {
+            $settings['payments']['mercado_pago']['public_key'] = trim((string) $request->input('public_key', ''));
+        }
 
+        /** O token do Mercado Pago tem formulário próprio (MercadoPagoConnectController::storeToken); aqui só por compatibilidade. */
+        $tokenRejected = false;
         $postedToken = trim((string) $request->input('access_token', ''));
-        if ($postedToken !== hash('sha256', $settings['payments']['mercado_pago']['access_token'])) {
-            $settings['payments']['mercado_pago']['access_token'] = $postedToken;
+        if ($request->has('access_token') && $postedToken !== hash('sha256', $settings['payments']['mercado_pago']['access_token'])) {
+            // Token manual novo: a conta dona dele vem do Mercado Pago (confere o recebedor e reconhece os pendentes da mesma conta)
+            $accountId = $postedToken === '' ? null : MercadoPago::forToken($postedToken)->currentUserId();
+            $tokenRejected = $postedToken !== '' && $accountId === null;
+
+            if (! $tokenRejected) {
+                $settings['payments']['mercado_pago']['access_token'] = $postedToken;
+                // O aviso de token recusado e a conta só valem para o OAuth quando ele está conectado
+                if (! $customer->hasMercadoPagoConnected()) {
+                    $customer->mp_token_error_at = null;
+                    $customer->mp_user_id = $accountId;
+                }
+            }
         }
 
         $type = (string) $request->input('type_key', '');
@@ -277,19 +452,9 @@ class CustomerController extends PanelController
         $settings['payments']['pix']['type_key'] = $type;
         $settings['payments']['pix']['pix_key'] = $key;
 
-        $accountType = (string) $request->input('type_account', '');
-        $settings['payments']['bank'] = [
-            'bank' => trim((string) $request->input('bank', '')),
-            'type_account' => in_array($accountType, self::ACCOUNT_TYPES, true) ? $accountType : '',
-            'holder' => trim((string) $request->input('holder', '')),
-            'document' => preg_replace('/\D/', '', (string) $request->input('document', '')),
-            'agency' => trim((string) $request->input('agency', '')),
-            'account' => trim((string) $request->input('account', '')),
-        ];
-
         $customer->saveSettings($settings);
 
-        return redirect('/admin/customer/payment?status=payments_updated');
+        return redirect('/admin/customer/payment?status='.($tokenRejected ? 'mp_token_invalid' : 'payments_updated'));
     }
 
     public function password(Request $request): string

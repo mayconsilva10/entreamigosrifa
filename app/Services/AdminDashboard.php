@@ -13,11 +13,14 @@ use Illuminate\Support\Carbon;
  *  - Arrecadado = números pagos (situação I) × preço, em todas as rifas do cliente, agrupado por moeda.
  *  - A confirmar = números reservados (situação R) nas rifas ativas (qtd + valor por moeda).
  *  - % vendido geral = pagos ÷ total de números das rifas ativas.
+ *  - Ocorrências de pagamento Mercado Pago (e pendentes de outra conta) entram primeiro na fila de atenção, em qualquer status de rifa.
  */
 final class AdminDashboard
 {
     /** Sorteios a até N dias entram na fila "Precisa da sua atenção". */
     public const DRAW_SOON_DAYS = 3;
+
+    public function __construct(private AdminRafflePayments $payments) {}
 
     /**
      * @return array{
@@ -32,6 +35,7 @@ final class AdminDashboard
      *     sold_percent: int,
      *     has_pix: bool,
      *     raffles: list<array{raffle: Raffle, currency: string, paid: int, reserved: int, free: int, total: int, percent: int, paid_amount: float, reserved_amount: float}>,
+     *     payment_issues: int,
      *     attention: list<array{type: string, raffle: Raffle|null, count?: int, amount?: float, currency?: string, days?: int}>
      * }
      */
@@ -41,8 +45,9 @@ final class AdminDashboard
 
         $raffles = Raffle::query()
             ->where('customer_id', $customer->id)
+            ->withNumberCounts()
             ->orderBy('id', 'desc')
-            ->get(['id', 'title', 'share_code', 'number_price', 'currency', 'numbers', 'winners', 'total_numbers', 'draw_date', 'photos', 'status']);
+            ->get(['id', 'title', 'share_code', 'number_price', 'currency', 'winners', 'total_numbers', 'draw_date', 'photos', 'status']);
 
         $summary = [
             'total' => $raffles->count(),
@@ -56,13 +61,20 @@ final class AdminDashboard
             'sold_percent' => 0,
             'has_pix' => trim($customer->settingsArray()['payments']['pix']['pix_key']) !== '',
             'raffles' => [],
+            'payment_issues' => 0,
             'attention' => [],
         ];
 
         $pendingByRaffle = [];
-        $awaiting = $draws = [];
+        $awaiting = $draws = $paymentIssues = [];
+        $issuesByRaffle = $this->payments->attentionByRaffle($customer);
 
         foreach ($raffles as $raffle) {
+            if (($issuesByRaffle[$raffle->id] ?? 0) > 0) {
+                $summary['payment_issues'] += $issuesByRaffle[$raffle->id];
+                $paymentIssues[] = ['type' => 'payment_issues', 'raffle' => $raffle, 'count' => $issuesByRaffle[$raffle->id]];
+            }
+
             $stats = self::stats($raffle);
             $currency = $stats['currency'];
             $paid = $stats['paid'];
@@ -119,6 +131,7 @@ final class AdminDashboard
             <=> [$b['raffle']->draw_date === null, $b['raffle']->draw_date?->timestamp]);
 
         $summary['attention'] = array_merge(
+            $paymentIssues,
             $pendingByRaffle,
             $awaiting,
             $draws,
@@ -135,10 +148,8 @@ final class AdminDashboard
      */
     public static function stats(Raffle $raffle): array
     {
-        $numbers = $raffle->numbersList();
-        $paid = count(Raffle::filterBySituation($numbers, Raffle::UNAVAILABLE));
-        $reserved = count(Raffle::filterBySituation($numbers, Raffle::RESERVED));
-        $total = (int) $raffle->total_numbers ?: count($numbers);
+        ['paid' => $paid, 'reserved' => $reserved] = $raffle->numberCounts();
+        $total = (int) $raffle->total_numbers;
         $price = (float) $raffle->number_price;
 
         return [

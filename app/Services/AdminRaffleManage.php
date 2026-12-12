@@ -4,9 +4,9 @@ namespace App\Services;
 
 use App\Models\Customer;
 use App\Models\Raffle;
+use App\Models\RaffleNumber;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Gestão de bilhetes e compradores de uma rifa (/admin/sortition/{id}/listSortition).
@@ -18,11 +18,11 @@ use Illuminate\Support\Facades\DB;
  */
 final class AdminRaffleManage
 {
-    public const TABS = ['buyers', 'tickets', 'history'];
+    public const TABS = ['buyers', 'tickets', 'history', 'payments'];
 
     public const HISTORY_LIMIT = 100;
 
-    private const CODES = [Raffle::AVAILABLE => 'D', Raffle::RESERVED => 'R', Raffle::UNAVAILABLE => 'U'];
+    public function __construct(private RaffleNumbers $raffleNumbers) {}
 
     /**
      * Dados da tela (abas Compradores e Bilhetes) para o JavaScript.
@@ -31,54 +31,42 @@ final class AdminRaffleManage
      */
     public function payload(Raffle $raffle): array
     {
-        $numbers = $raffle->numbersList();
-        usort($numbers, fn ($a, $b) => $a->number <=> $b->number);
+        $numbers = $this->takenNumbers($raffle);
 
         return [
-            'total' => count($numbers),
+            'total' => (int) $raffle->total_numbers,
             'price' => (float) $raffle->number_price,
             'currency' => strtoupper($raffle->currency ?: (string) config('rifa.default_currency', 'BRL')),
-            'status' => self::statusString($numbers),
+            'status' => $raffle->statusString(),
             'winners' => array_values(array_map(fn ($w) => (int) $w->number, $raffle->winnersList())),
             'buyers' => $this->buyers($raffle, $numbers, $this->customersOf($numbers)),
         ];
-    }
-
-    /** @param  array<int, object>  $numbers  já ordenados por número */
-    public static function statusString(array $numbers): string
-    {
-        $status = '';
-        foreach ($numbers as $number) {
-            $status .= self::CODES[$number->situation] ?? 'U';
-        }
-
-        return $status;
     }
 
     /**
      * Um item por comprador: números pagos/reservados, valores, status agregado (paid|pending|partial)
      * e grupos por data de reserva. Ordem: quem tem reserva pendente primeiro (mais antiga antes), depois por nome.
      *
-     * @param  array<int, object>  $numbers
+     * @param  Collection<int, RaffleNumber>  $numbers  já ordenados por número
      * @return list<array<string, mixed>>
      */
-    public function buyers(Raffle $raffle, array $numbers, Collection $customers): array
+    public function buyers(Raffle $raffle, Collection $numbers, Collection $customers): array
     {
         $price = (float) $raffle->number_price;
         $grouped = [];
 
         foreach ($numbers as $number) {
-            if (empty($number->customer_id) || $number->situation === Raffle::AVAILABLE) {
+            if (empty($number->customer_id)) {
                 continue;
             }
 
-            $id = (int) $number->customer_id;
-            $paid = $number->situation === Raffle::UNAVAILABLE;
+            $id = $number->customer_id;
+            $paid = $number->isPaid();
             $grouped[$id] ??= ['paid' => [], 'reserved' => [], 'groups' => []];
-            $grouped[$id][$paid ? 'paid' : 'reserved'][] = (int) $number->number;
+            $grouped[$id][$paid ? 'paid' : 'reserved'][] = $number->number;
 
-            $key = ($number->date ?? '').'|'.($paid ? 'paid' : 'pending');
-            $grouped[$id]['groups'][$key][] = (int) $number->number;
+            $key = ($number->legacyDate() ?? '').'|'.($paid ? 'paid' : 'pending');
+            $grouped[$id]['groups'][$key][] = $number->number;
         }
 
         $buyers = [];
@@ -147,7 +135,7 @@ final class AdminRaffleManage
      */
     public function history(Raffle $raffle): array
     {
-        $numbers = $raffle->numbersList();
+        $numbers = $this->takenNumbers($raffle);
         $customers = $this->customersOf($numbers);
         $events = [];
 
@@ -178,47 +166,39 @@ final class AdminRaffleManage
 
     /**
      * Confirma (reservado → pago) ou cancela (reservado → livre) as reservas dos compradores informados.
-     * Só toca em números reservados desta rifa; trava a linha para não competir com reservas da página pública.
+     * Só toca em números reservados desta rifa (UPDATE/DELETE direto em raffle_numbers).
+     * O cancelamento pula os números travados por pagamento em andamento (Pix/Checkout Pro pendente) e os devolve em "locked";
+     * a confirmação manual continua livre (se o pagamento aprovar depois, a baixa reconhece os números já pagos).
      *
      * @param  list<int>  $customerIds
-     * @return int quantidade de números alterados
+     * @return array{changed: int, locked: list<int>}
      */
-    public function changeReserved(Raffle $raffle, array $customerIds, bool $confirm): int
+    public function changeReserved(Raffle $raffle, array $customerIds, bool $confirm): array
     {
         $ids = array_flip(array_map('intval', $customerIds));
         if ($ids === []) {
-            return 0;
+            return ['changed' => 0, 'locked' => []];
         }
 
-        return DB::transaction(function () use ($raffle, $ids, $confirm) {
-            $locked = Raffle::query()->lockForUpdate()->findOrFail($raffle->id);
-            $numbers = $locked->numbersList();
-            $changed = 0;
+        $customerIds = array_keys($ids);
 
-            foreach ($numbers as $number) {
-                if ($number->situation !== Raffle::RESERVED || ! isset($ids[(int) $number->customer_id])) {
-                    continue;
-                }
+        if ($confirm) {
+            return ['changed' => $this->raffleNumbers->confirm($raffle, $customerIds), 'locked' => []];
+        }
 
-                if ($confirm) {
-                    $number->situation = Raffle::UNAVAILABLE;
-                    $number->pay = 'S';
-                } else {
-                    $number->situation = Raffle::AVAILABLE;
-                    $number->customer_id = null;
-                    $number->date = null;
-                }
-                $changed++;
-            }
+        $locked = $this->raffleNumbers->lockedNumbers($raffle, $customerIds);
+        if ($locked !== []) {
+            $locked = $raffle->takenNumbers()
+                ->where('situation', Raffle::RESERVED)
+                ->whereIn('customer_id', $customerIds)
+                ->whereIn('number', $locked)
+                ->orderBy('number')
+                ->pluck('number')
+                ->map(fn ($number) => (int) $number)
+                ->all();
+        }
 
-            if ($changed > 0) {
-                $locked->setNumbersList($numbers);
-                $locked->save();
-                $raffle->setRawAttributes($locked->getAttributes(), true);
-            }
-
-            return $changed;
-        });
+        return ['changed' => $this->raffleNumbers->cancel($raffle, $customerIds, $locked), 'locked' => $locked];
     }
 
     /**
@@ -229,38 +209,21 @@ final class AdminRaffleManage
      */
     public function assign(Raffle $raffle, Customer $customer, array $selected): array
     {
-        $wanted = array_flip(array_map('intval', $selected));
+        $result = $this->raffleNumbers->reserve($raffle, $customer->id, $selected, keepOwnReservations: false);
 
-        return DB::transaction(function () use ($raffle, $customer, $wanted) {
-            $locked = Raffle::query()->lockForUpdate()->findOrFail($raffle->id);
-            $numbers = $locked->numbersList();
-            $assigned = [];
-
-            foreach ($numbers as $number) {
-                if (isset($wanted[(int) $number->number]) && $number->situation === Raffle::AVAILABLE) {
-                    $number->customer_id = $customer->id;
-                    $number->situation = Raffle::RESERVED;
-                    $number->date = now()->format('Y-m-d H:i');
-                    $assigned[] = (int) $number->number;
-                }
-            }
-
-            if ($assigned !== []) {
-                $locked->setNumbersList($numbers);
-                $locked->save();
-                $raffle->setRawAttributes($locked->getAttributes(), true);
-            }
-
-            sort($assigned);
-
-            return ['assigned' => $assigned, 'skipped' => array_values(array_diff(array_keys($wanted), $assigned))];
-        });
+        return ['assigned' => $result['reserved'], 'skipped' => $result['skipped']];
     }
 
-    /** @param  array<int, object>  $numbers */
-    private function customersOf(array $numbers): Collection
+    /** @return Collection<int, RaffleNumber> */
+    private function takenNumbers(Raffle $raffle): Collection
     {
-        $ids = array_unique(array_filter(array_map(fn ($n) => $n->customer_id ?? null, $numbers)));
+        return $raffle->takenNumbers()->orderBy('number')->get();
+    }
+
+    /** @param  Collection<int, RaffleNumber>  $numbers */
+    private function customersOf(Collection $numbers): Collection
+    {
+        $ids = $numbers->pluck('customer_id')->filter()->unique()->values()->all();
 
         return $ids === [] ? collect() : Customer::query()->whereIn('id', $ids)->get(['id', 'name', 'phone', 'email'])->keyBy('id');
     }

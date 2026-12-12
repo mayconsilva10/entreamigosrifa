@@ -1,0 +1,157 @@
+<?php
+
+namespace App\Models;
+
+use App\Services\Gateways\MercadoPagoGateway;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+/**
+ * Conta do dono num gateway de pagamento (uma por gateway). As credenciais ficam criptografadas.
+ *
+ * @property array{access_token?: string|null, refresh_token?: string|null, manual_access_token?: string|null, api_key?: string|null, webhook_token?: string|null, webhook_id?: string|null}|null $credentials
+ */
+class GatewayAccount extends Model
+{
+    use HasFactory;
+
+    protected $fillable = [
+        'customer_id', 'gateway', 'external_account_id', 'credentials', 'public_key',
+        'token_expires_at', 'token_error_at', 'is_active',
+    ];
+
+    protected $hidden = ['credentials'];
+
+    protected function casts(): array
+    {
+        return [
+            'credentials' => 'encrypted:array',
+            'token_expires_at' => 'datetime',
+            'token_error_at' => 'datetime',
+            'is_active' => 'boolean',
+        ];
+    }
+
+    public function customer(): BelongsTo
+    {
+        return $this->belongsTo(Customer::class, 'customer_id');
+    }
+
+    public function payments(): HasMany
+    {
+        return $this->hasMany(NumberPayment::class, 'gateway_account_id');
+    }
+
+    public function scopeActive(Builder $query): Builder
+    {
+        return $query->where('is_active', true);
+    }
+
+    public function scopeForGateway(Builder $query, string $gateway): Builder
+    {
+        return $query->where('gateway', $gateway);
+    }
+
+    /** Valor de uma credencial (string vazia quando não existe). */
+    public function credential(string $key): string
+    {
+        return (string) ($this->credentials[$key] ?? '');
+    }
+
+    /** Tem alguma credencial para cobrar (token do OAuth, token colado manualmente ou chave de API). */
+    public function hasCredentials(): bool
+    {
+        return $this->credential('access_token') !== ''
+            || $this->credential('manual_access_token') !== ''
+            || $this->credential('api_key') !== '';
+    }
+
+    /** Conta do dono no gateway (null = nunca conectou). */
+    public static function of(Customer $owner, string $gateway): ?self
+    {
+        return self::query()->forGateway($gateway)->where('customer_id', $owner->id)->first();
+    }
+
+    /** O dono tem outra conta marcada como ativa (o gateway que cobra os novos pagamentos é outro). */
+    public static function hasOtherActive(Customer $owner, string $gateway): bool
+    {
+        return self::query()->active()->where('customer_id', $owner->id)->where('gateway', '!=', $gateway)->exists();
+    }
+
+    /**
+     * Grava a chave de API conferida pelo gateway na conta do dono. A conta só vira a ativa se nenhuma outra estiver
+     * ativa (conectar um segundo gateway não troca sozinho onde o dono recebe).
+     *
+     * @param  array<string, string|null>  $extraCredentials  outras credenciais da conexão (ex.: webhook_token do Asaas)
+     */
+    public static function storeApiKey(Customer $owner, string $gateway, string $apiKey, ?string $externalAccountId, array $extraCredentials = []): self
+    {
+        $account = self::of($owner, $gateway) ?? new self(['customer_id' => $owner->id, 'gateway' => $gateway]);
+        $account->fill([
+            'external_account_id' => (string) $externalAccountId === '' ? null : $externalAccountId,
+            'credentials' => array_merge($extraCredentials, ['api_key' => $apiKey]),
+            'token_error_at' => null,
+            'is_active' => $account->is_active || ! self::hasOtherActive($owner, $gateway),
+        ]);
+        $account->save();
+
+        return $account;
+    }
+
+    /** Apaga as credenciais do dono no gateway e tira a conta de ativa; a conta fica (os pagamentos antigos apontam para ela). */
+    public static function clearCredentials(Customer $owner, string $gateway): void
+    {
+        self::of($owner, $gateway)?->forceFill([
+            'external_account_id' => null,
+            'credentials' => null,
+            'public_key' => null,
+            'token_expires_at' => null,
+            'token_error_at' => null,
+            'is_active' => false,
+        ])->save();
+    }
+
+    /**
+     * Escrita dupla até a etapa 6: espelha as colunas mp_* e o token manual das configurações do dono na conta
+     * mercadopago dele. Cria a conta só quando há token ou conta identificada; nunca apaga (os pagamentos antigos
+     * continuam ligados a ela). is_active acompanha a existência de credenciais, mas não toma o lugar de outro gateway
+     * que o dono escolheu como ativo (renovar o token não troca onde ele recebe).
+     */
+    public static function mirrorMercadoPago(Customer $customer): ?self
+    {
+        $manual = $customer->settingsArray()['payments']['mercado_pago'];
+        $credentials = [
+            'access_token' => (string) $customer->mp_access_token !== '' ? (string) $customer->mp_access_token : null,
+            'refresh_token' => (string) $customer->mp_refresh_token !== '' ? (string) $customer->mp_refresh_token : null,
+            'manual_access_token' => $manual['access_token'] !== '' ? $manual['access_token'] : null,
+        ];
+        $userId = (string) $customer->mp_user_id;
+        $publicKey = (string) $customer->mp_public_key !== '' ? (string) $customer->mp_public_key : $manual['public_key'];
+
+        $account = self::query()->forGateway(MercadoPagoGateway::KEY)->where('customer_id', $customer->id)->first();
+        $hasCredentials = $credentials['access_token'] !== null || $credentials['manual_access_token'] !== null;
+
+        if ($account === null && ! $hasCredentials && $userId === '') {
+            return null;
+        }
+
+        $account ??= new self(['customer_id' => $customer->id, 'gateway' => MercadoPagoGateway::KEY]);
+        $account->fill([
+            'external_account_id' => $userId === '' ? null : $userId,
+            'credentials' => $credentials,
+            'public_key' => $publicKey === '' ? null : $publicKey,
+            'token_expires_at' => $customer->mp_token_expires_at,
+            'token_error_at' => $customer->mp_token_error_at,
+            'is_active' => $hasCredentials && ! self::hasOtherActive($customer, MercadoPagoGateway::KEY),
+        ]);
+
+        if (! $account->exists || $account->isDirty()) {
+            $account->save();
+        }
+
+        return $account;
+    }
+}

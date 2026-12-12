@@ -24,9 +24,11 @@ class MercadoPagoController extends Controller
         // Confere o pagamento direto na API, em vez de confiar na query string
         if ($raffle && $paymentId !== '') {
             $payment = $mp->getPayment($paymentId);
-            if (($payment['status'] ?? null) === 'approved' && (string) ($payment['external_reference'] ?? '') === (string) $raffle->id) {
+            $approved = ($payment['status'] ?? null) === 'approved' && (string) ($payment['external_reference'] ?? '') === (string) $raffle->id;
+
+            // Só ativa rifa aguardando pagamento: reabrir a URL de retorno não volta uma rifa encerrada/sorteada para "em andamento"
+            if ($approved && (int) $raffle->status === Raffle::STATUS_AWAITING_PAYMENT) {
                 MercadoPago::approveRaffle($raffle, $paymentId, $request->query());
-                $approved = true;
             }
         }
 
@@ -43,7 +45,7 @@ class MercadoPagoController extends Controller
         $type = $request->input('type', $request->input('topic'));
         $id = $request->input('data.id', $request->input('id'));
 
-        Log::info('Webhook Mercado Pago', $request->all());
+        Log::info('Webhook Mercado Pago', ['type' => is_scalar($type) ? (string) $type : null, 'id' => is_scalar($id) ? (string) $id : null]);
 
         if ($type === 'payment' && $id) {
             $payment = $mp->getPayment($id);

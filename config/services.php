@@ -39,6 +39,11 @@ return [
     'mercadopago' => [
         'public_key' => env('MP_PUBLIC_KEY'),
         'access_token' => env('MP_ACCESS_TOKEN'),
+        // Aplicação OAuth: o dono conecta a própria conta e recebe as vendas direto nela
+        'client_id' => env('MP_CLIENT_ID'),
+        'client_secret' => env('MP_CLIENT_SECRET'),
+        // Assinatura secreta dos webhooks (painel do Mercado Pago > Webhooks)
+        'webhook_secret' => env('MP_WEBHOOK_SECRET'),
     ],
 
     'google' => [

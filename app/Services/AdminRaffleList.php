@@ -48,7 +48,9 @@ final class AdminRaffleList
         $owned = Raffle::query()->where('customer_id', $customer->id);
         $ownedCount = (clone $owned)->count();
 
-        $query = (clone $owned)->select(['id', 'title', 'share_code', 'number_price', 'currency', 'numbers', 'winners', 'total_numbers', 'draw_date', 'photos', 'status', 'created_at']);
+        $query = (clone $owned)
+            ->select(['id', 'title', 'share_code', 'number_price', 'currency', 'winners', 'total_numbers', 'draw_date', 'photos', 'status', 'suspended_at', 'created_at'])
+            ->withNumberCounts();
         if ($q !== '') {
             $like = '%'.$q.'%';
             $query->where(fn ($where) => $where->where('title', 'like', $like)->orWhere('share_code', 'like', $like));

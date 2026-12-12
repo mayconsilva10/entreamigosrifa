@@ -2,7 +2,8 @@
  * Ganhadores e encerramento (/admin/sortition/{id}/winnerLottery).
  *
  * Dados: <script id="adm-winners-data">{ previewUrl, total, celebrate, pending }</script>.
- * Fluxo: pick(n) / digitar → check() (GET previewUrl?number=n → prévia) → enviar o formulário confirma o ganhador.
+ * Fluxo: digitar (lookup com debounce) ou pick(n) da Loteria → check() (GET previewUrl?number=n → comprador aparece)
+ * → "Registrar ganhador" envia; se a prévia do número atual ainda não chegou, confere antes e envia em seguida.
  * Remover ganhador e encerrar a rifa passam por $store.confirm. Confetti (import dinâmico) após registrar um ganhador.
  */
 
@@ -33,7 +34,9 @@ export default function winners({ t, tc }) {
         preview: null,
         error: '',
         loading: false,
+        submitting: false,
         _checked: null,
+        _timer: null,
 
         init() {
             this.data = readData();
@@ -45,7 +48,10 @@ export default function winners({ t, tc }) {
         pick(value) {
             this.number = value;
             this.check();
-            this.$nextTick(() => this.$refs.number?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+            this.$nextTick(() => {
+                this.$refs.number?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                document.getElementById('adm-winner-prize')?.focus({ preventScroll: true });
+            });
         },
 
         reset() {
@@ -54,10 +60,14 @@ export default function winners({ t, tc }) {
             this._checked = null;
         },
 
-        clear() {
-            this.number = '';
+        /** Digitação: limpa a prévia e busca o comprador após uma pausa. */
+        lookup() {
+            clearTimeout(this._timer);
             this.reset();
-            this.$refs.number?.focus();
+            if (this.number === '' || this.number === null) {
+                return;
+            }
+            this._timer = setTimeout(() => this.check(), 400);
         },
 
         async check() {
@@ -78,6 +88,9 @@ export default function winners({ t, tc }) {
                 const url = `${this.data.previewUrl}?number=${encodeURIComponent(value)}`;
                 const response = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
                 const body = await response.json().catch(() => ({}));
+                if (value !== parseInt(this.number, 10)) {
+                    return false; // resposta de um número que já foi trocado
+                }
                 if (!response.ok) {
                     this.error = body.message || t('error_generic');
                     return false;
@@ -93,11 +106,21 @@ export default function winners({ t, tc }) {
             }
         },
 
-        /** Enter no campo ou "Confirmar": sem prévia do número atual, mostra a prévia antes de gravar. */
-        submit(event) {
-            if (this._checked !== parseInt(this.number, 10) || !this.preview) {
+        /** "Registrar ganhador" (ou Enter): sem prévia do número atual, confere primeiro e envia se estiver tudo certo. */
+        async submit(event) {
+            if (this.submitting) {
                 event.preventDefault();
-                this.check();
+                return;
+            }
+            if (this._checked === parseInt(this.number, 10) && this.preview) {
+                this.submitting = true;
+                return;
+            }
+            event.preventDefault();
+            clearTimeout(this._timer);
+            if (await this.check()) {
+                this.submitting = true;
+                this.$refs.form.submit();
             }
         },
 

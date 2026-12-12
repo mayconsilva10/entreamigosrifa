@@ -82,18 +82,16 @@ class LocalizationTest extends TestCase
             ->assertCookieMissing(SetLocale::COOKIE);
     }
 
-    public function test_page_has_locale_switcher(): void
+    public function test_raffle_page_has_no_locale_switcher_and_follows_the_browser_language(): void
     {
         $raffle = Raffle::factory()->create();
 
-        $html = $this->get("/share/{$raffle->share_code}")->getContent();
+        foreach (['mobile', 'desktop'] as $view) {
+            $html = $this->withHeader('Accept-Language', 'en')->get("/share/{$raffle->share_code}?view={$view}")->getContent();
 
-        // Dentro da área da foto (canto superior), com o idioma atual marcado e link para os demais
-        $this->assertMatchesRegularExpression('/class="rf-hero__media".*?<details class="rf-locale">.*?<\/details>\s*<\/div>/s', $html);
-        $this->assertStringContainsString('aria-label="Idioma: Português (Brasil)"', $html);
-        $this->assertStringContainsString('class="rf-locale__item is-current" aria-current="true" lang="pt-BR"', $html);
-        $this->assertStringContainsString('lang=en', $html);
-        $this->assertSame(1, substr_count($html, 'class="rf-locale"'));
+            $this->assertStringNotContainsString('class="rf-locale"', $html);
+            $this->assertStringContainsString('Pick your lucky numbers', $html);
+        }
     }
 
     public function test_draw_date_and_countdown_are_localized(): void

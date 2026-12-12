@@ -52,6 +52,10 @@
       <button type="button" class="adm-tab" role="tab" id="adm-tab-history" aria-controls="adm-panel-history" :aria-selected="tab === 'history'" :tabindex="tab === 'history' ? 0 : -1" @click="setTab('history')">
         <i class="bi bi-clock-history" aria-hidden="true"></i>{{t:admin.manage.tabs.history}}
       </button>
+      <button type="button" class="adm-tab" role="tab" id="adm-tab-payments" aria-controls="adm-panel-payments" :aria-selected="tab === 'payments'" :tabindex="tab === 'payments' ? 0 : -1" @click="setTab('payments')">
+        <i class="bi bi-credit-card" aria-hidden="true"></i>{{t:admin.manage.tabs.payments}}
+        {{payments_count}}
+      </button>
     </div>
 
     <div class="adm-tabpanel" role="tabpanel" id="adm-panel-buyers" aria-labelledby="adm-tab-buyers" x-show="tab === 'buyers'" x-cloak>
@@ -62,6 +66,9 @@
     </div>
     <div class="adm-tabpanel" role="tabpanel" id="adm-panel-history" aria-labelledby="adm-tab-history" x-show="tab === 'history'" x-cloak>
       {{history}}
+    </div>
+    <div class="adm-tabpanel" role="tabpanel" id="adm-panel-payments" aria-labelledby="adm-tab-payments" x-show="tab === 'payments'" x-cloak>
+      {{payments}}
     </div>
   </div>
 

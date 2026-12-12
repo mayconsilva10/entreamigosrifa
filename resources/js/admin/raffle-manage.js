@@ -4,14 +4,14 @@
  * Dados: <script type="application/json" id="adm-manage-data"> (AdminRaffleManage::payload + config):
  *   { total, price, currency, status: "DRU…" (1 char por número), winners: [n], buyers: [{ id, name, phone, whatsapp, email,
  *     paid: [n], reserved: [n], status: paid|pending|partial, amount, pending_amount, reserved_at, groups: [{ at, status, numbers }] }],
- *     raffleId, title, shareUrl, reservationMinutes, tab, filter, endpoints: { confirm, cancel, assign, lookup } }
+ *     raffleId, title, shareUrl, reservationMinutes (null = sem expiração; "atrasado" usa 30 min), tab, filter, endpoints: { confirm, cancel, assign, lookup } }
  * Ações (fetch + JSON) devolvem { status, message, data } e a tela inteira é atualizada a partir de data.
  * A grade renderiza só a faixa atual (100 números) — rifas de 10.000 números continuam leves.
  */
 
 const PAGE_SIZE = 100;
 const CHIPS = 6;
-const TABS = ['buyers', 'tickets', 'history'];
+const TABS = ['buyers', 'tickets', 'history', 'payments'];
 
 function csrfToken() {
     return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') ?? '';

@@ -1,5 +1,5 @@
 <header class="adm-topbar">
-  <a class="adm-topbar__logo" href="{{URL}}/admin" aria-label="{{t:admin.brand}}">
+  <a class="adm-topbar__logo" href="{{home}}" aria-label="{{brand}}">
     <span class="adm-logo" aria-hidden="true"><img class="adm-logo__img" src="/storage/images/system/logo-mark.png" alt="" width="128" height="128"></span>
   </a>
 
@@ -20,19 +20,12 @@
 
     <div class="dropdown">
       <button type="button" class="adm-user" id="adm-user-menu" data-bs-toggle="dropdown" aria-expanded="false" aria-label="{{t:admin.shell.user_menu}}">
-        <img class="adm-avatar" src="{{photo}}" alt="" width="32" height="32">
-        <span class="adm-user__name">{{customer.name}}</span>
+        {{avatar}}
+        <span class="adm-user__name">{{user_name}}</span>{{user_meta}}
         <i class="bi bi-chevron-down" aria-hidden="true"></i>
       </button>
       <ul class="dropdown-menu dropdown-menu-end adm-menu" aria-labelledby="adm-user-menu">
-        <li><a class="dropdown-item" href="{{URL}}/admin/customer/profile"><i class="bi bi-person" aria-hidden="true"></i>{{t:admin.shell.profile}}</a></li>
-        <li><hr class="dropdown-divider"></li>
-        <li>
-          <a class="dropdown-item adm-menu__danger" href="{{URL}}/admin/logout"
-             @click.prevent="if (await $store.confirm.ask({ title: $t('logout_title'), message: $t('logout_text'), confirmLabel: $t('logout_ok') })) window.location.href = $el.href">
-            <i class="bi bi-box-arrow-right" aria-hidden="true"></i>{{t:admin.shell.logout}}
-          </a>
-        </li>
+        {{user_menu}}
       </ul>
     </div>
   </div>

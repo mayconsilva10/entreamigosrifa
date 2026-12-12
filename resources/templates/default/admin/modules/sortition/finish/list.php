@@ -3,6 +3,7 @@
   <div class="adm-winner__body">
     {{badge}}
     <strong class="adm-winner__name">{{name}}</strong>
+    {{prize}}
     {{meta}}
   </div>
   <div class="adm-winner__actions">

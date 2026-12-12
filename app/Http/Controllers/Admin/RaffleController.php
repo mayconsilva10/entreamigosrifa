@@ -2,13 +2,20 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Http\Requests\ReserveNumbersRequest;
 use App\Models\Customer;
+use App\Models\NumberPayment;
 use App\Models\PlatformSetting;
 use App\Models\Raffle;
 use App\Services\AdminDashboard;
 use App\Services\AdminRaffleList;
 use App\Services\AdminRaffleManage;
+use App\Services\AdminRafflePayments;
+use App\Services\Gateways\MercadoPagoGateway;
+use App\Services\Gateways\PaymentGateways;
 use App\Services\LoteriaFederal;
+use App\Services\NumberPaymentSync;
+use App\Services\RaffleNumbers;
 use App\Support\AdminUi;
 use App\Support\LegacyView;
 use App\Support\Media;
@@ -17,7 +24,9 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 /**
  * Gestão das rifas do dono (painel /admin/sortition — a URL mantém o nome legado).
@@ -33,6 +42,16 @@ class RaffleController extends PanelController
     /** Quantidade máxima de números por rifa. */
     public const NUMBERS_MAX = 100000;
 
+    /** Colunas do modelo da rifa e das configurações avançadas (gravadas pelo form e copiadas ao duplicar). */
+    private const MODEL_SETTINGS = [
+        'selection_mode', 'allow_random', 'min_per_order', 'max_per_order', 'reservation_minutes',
+        'require_email', 'show_progress', 'show_participants', 'show_ranking', 'show_purchase_alerts', 'show_raised',
+    ];
+
+    private const BOOLEAN_SETTINGS = ['allow_random', 'require_email', 'show_progress', 'show_participants', 'show_ranking', 'show_purchase_alerts', 'show_raised'];
+
+    public function __construct(private RaffleNumbers $raffleNumbers) {}
+
     private function status(Request $request): string
     {
         $types = [
@@ -41,7 +60,12 @@ class RaffleController extends PanelController
             'winner_not_exists' => 'danger', 'no_delete_status_dif' => 'danger', 'exists_numbers_selecteds' => 'danger',
             'update_finish_sortition' => 'success', 'mp_approved' => 'success', 'mp_not_approved' => 'danger',
             'numbers_confirmed' => 'success', 'numbers_cancelled' => 'success', 'numbers_assigned' => 'success',
-            'numbers_unavailable' => 'danger', 'nothing_changed' => 'danger',
+            'numbers_unavailable' => 'danger', 'nothing_changed' => 'danger', 'duplicated' => 'success',
+            'numbers_locked_payments' => 'danger', 'numbers_locked_payment' => 'danger',
+            'payment_checked_approved' => 'success', 'payment_checked_updated' => 'success', 'payment_checked_unchanged' => 'success',
+            'payment_other_account' => 'danger', 'payment_not_checkable' => 'danger',
+            'payment_issue_resolved' => 'success', 'payment_issue_not_open' => 'danger',
+            'release_suspended' => 'danger', 'coupon_released' => 'success',
         ];
 
         // Traduções são confiáveis; só mp_not_approved contém HTML (<b>).
@@ -55,9 +79,10 @@ class RaffleController extends PanelController
     }
 
     /** Minhas Rifas: busca, chips por status com contagem, ordenação e paginação (sem jQuery). */
-    public function index(Request $request, AdminRaffleList $list): string
+    public function index(Request $request, AdminRaffleList $list, AdminRafflePayments $payments): string
     {
         $result = $list->search($this->customer(), $request->query());
+        $attention = $payments->attentionByRaffle($this->customer());
         $filters = array_filter([
             'status' => $result['status'],
             'q' => $result['q'],
@@ -66,7 +91,7 @@ class RaffleController extends PanelController
 
         $rows = '';
         foreach ($result['items'] as $stats) {
-            $rows .= $this->raffleRow($stats);
+            $rows .= $this->raffleRow($stats, $attention[$stats['raffle']->id] ?? 0);
         }
 
         $clear = '<a class="adm-btn adm-btn--secondary" href="'.e(url('/admin/sortition')).'"><i class="bi bi-x-circle" aria-hidden="true"></i>'
@@ -165,7 +190,7 @@ class RaffleController extends PanelController
     }
 
     /** @param  array{raffle: Raffle, currency: string, paid: int, reserved: int, free: int, total: int, percent: int, paid_amount: float, reserved_amount: float}  $stats */
-    private function raffleRow(array $stats): string
+    private function raffleRow(array $stats, int $paymentIssues = 0): string
     {
         $raffle = $stats['raffle'];
         $photo = $raffle->photosList()[0] ?? null;
@@ -180,6 +205,9 @@ class RaffleController extends PanelController
             .$this->menuItem('bi-eye', __('admin.raffles.menu.view'), 'href="'.e(url('/admin/sortition/viewSortition/'.$raffle->share_code)).'" target="_blank" rel="noopener" data-preview-link')
             .'<li><hr class="dropdown-divider"></li>'
             .$this->menuItem('bi-pencil', __('admin.raffles.menu.edit'), 'href="'.e(url('/admin/sortition/'.$raffle->id.'/edit')).'"')
+            .'<li><form method="post" action="'.e(url('/admin/sortition/'.$raffle->id.'/duplicate')).'">'.csrf_field()
+                .'<button type="submit" class="dropdown-item"><i class="bi bi-files" aria-hidden="true"></i>'.e(__('admin.raffles.menu.duplicate')).'</button>'
+                .'</form></li>'
             .match ($raffle->status) {
                 Raffle::STATUS_AWAITING_PAYMENT => $this->menuItem('bi-credit-card', __('admin.raffles.menu.pay'), 'href="'.e(url('/admin/'.$raffle->id.'/checkout')).'"'),
                 Raffle::STATUS_ACTIVE => $this->menuItem('bi-flag', __('admin.raffles.menu.finish'), $winnersLink),
@@ -197,7 +225,16 @@ class RaffleController extends PanelController
             : '<span class="adm-rl__none" title="'.e(__('admin.raffles.row.no_pending')).'"><span aria-hidden="true">—</span>'
                 .'<span class="visually-hidden">'.e(__('admin.raffles.row.no_pending')).'</span></span>';
 
+        $issuesText = e(trans_choice('admin.manage.payments.attention_count', $paymentIssues, ['count' => AdminUi::integer($paymentIssues)]));
+        $issues = $paymentIssues > 0
+            ? ' <a class="adm-badge adm-badge--danger adm-badge--link" href="'.e(url($this->manageUrl($raffle->id, ['tab' => 'payments', 'payments' => AdminRafflePayments::FILTER_ATTENTION]))).'" title="'.$issuesText.'">'
+                .'<i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>'.AdminUi::integer($paymentIssues)
+                .'<span class="visually-hidden"> '.$issuesText.'</span></a>'
+            : '';
+
         return LegacyView::render('admin/modules/sortition/row', [
+            // Antes do título: um título com "{{issues}}" não pode receber o badge
+            'issues' => $issues,
             'id' => $raffle->id,
             'title' => e($raffle->title),
             'code' => e($raffle->share_code),
@@ -208,7 +245,7 @@ class RaffleController extends PanelController
             'manage' => e(url('/admin/sortition/'.$raffle->id.'/listSortition')),
             'copy_label' => e(__('admin.raffles.row.copy_link', ['title' => $raffle->title])),
             'more_label' => e(__('admin.raffles.row.more', ['title' => $raffle->title])),
-            'badge' => AdminUi::badge(AdminUi::raffleStatus($raffle->status, $raffle->winnersList() !== [])),
+            'badge' => AdminUi::badge(AdminUi::raffleBadgeKey($raffle)),
             'price' => e($raffle->formatMoney((float) $raffle->number_price)),
             'sold' => AdminUi::integer($stats['paid']),
             'total' => AdminUi::integer($stats['total']),
@@ -235,7 +272,7 @@ class RaffleController extends PanelController
 
     public function store(Request $request): RedirectResponse
     {
-        $data = $this->validateForm($request);
+        $data = $this->validateForm($request, null);
         $customerId = $this->customer()->id;
 
         Raffle::query()->create([
@@ -245,14 +282,54 @@ class RaffleController extends PanelController
             'title' => $data['title'],
             'description' => $data['description'] ?? '',
             'draw_rules' => $data['draw_rules'] ?? '',
-            'numbers' => json_encode(Raffle::generateNumbers((int) $data['generated_numbers'])),
             'photos' => json_encode($this->uploadPhotos($request)),
             'status' => Raffle::STATUS_AWAITING_PAYMENT,
             'total_numbers' => (int) $data['generated_numbers'],
             'draw_date' => $data['date_sortition'] ?? null,
+            ...$this->modelSettings($data, null),
         ]);
 
         return redirect('/admin/sortition?status=created');
+    }
+
+    /**
+     * Duplica uma rifa do dono como ponto de partida para uma nova: copia prêmio, textos, preço, quantidade
+     * de números e fotos. A cópia nasce aguardando liberação, com todos os números livres, sem ganhadores
+     * e sem data de sorteio; em seguida abre a edição para o dono revisar.
+     */
+    public function duplicate(int $raffleId): RedirectResponse
+    {
+        $source = $this->ownedRaffle($raffleId);
+        if (! $source) {
+            return redirect('/admin/sortition');
+        }
+
+        $customerId = $this->customer()->id;
+        $total = max(1, (int) $source->total_numbers);
+        $suffix = ' '.__('admin.raffles.copy_suffix');
+
+        $photos = collect($source->photosList())
+            ->map(fn ($path) => Media::copy($path, 'photos'))
+            ->filter()
+            ->values()
+            ->all();
+
+        $copy = Raffle::query()->create([
+            'share_code' => rand(100000, 900000).date('YmdHi').$customerId,
+            'customer_id' => $customerId,
+            'number_price' => $source->number_price,
+            'currency' => $source->currency,
+            'title' => mb_substr($source->title, 0, 255 - mb_strlen($suffix)).$suffix,
+            'description' => $source->description ?? '',
+            'draw_rules' => $source->draw_rules ?? '',
+            'photos' => json_encode($photos),
+            'status' => Raffle::STATUS_AWAITING_PAYMENT,
+            'total_numbers' => $total,
+            'draw_date' => null,
+            ...$source->only(self::MODEL_SETTINGS),
+        ]);
+
+        return redirect('/admin/sortition/'.$copy->id.'/edit?status=duplicated');
     }
 
     public function edit(Request $request, int $raffleId): RedirectResponse|string
@@ -276,19 +353,24 @@ class RaffleController extends PanelController
         $locked = $editing && $raffle->status !== Raffle::STATUS_AWAITING_PAYMENT;
         $currency = $raffle?->currency ?: (string) config('rifa.default_currency', 'BRL');
         [$decimal, $thousands] = Money::separators();
+        $draft = $editing ? [] : $this->draftFromQuery($request);
 
-        $priceValue = Money::parse((string) $request->old('price', $editing ? number_format((float) $raffle->number_price, 2, '.', '') : ''));
+        $priceValue = Money::parse((string) $request->old('price', $editing ? number_format((float) $raffle->number_price, 2, '.', '') : ($draft['price'] ?? '')));
         $drawDate = (string) $request->old('date_sortition', $raffle?->draw_date?->format('Y-m-d\TH:i') ?? '');
         $now = now()->format('Y-m-d\TH:i');
-        $total = $locked ? (int) $raffle->total_numbers : (int) $request->old('generated_numbers', $raffle?->total_numbers ?? 0);
+        $total = $locked ? (int) $raffle->total_numbers : (int) $request->old('generated_numbers', $raffle?->total_numbers ?? ($draft['numbers'] ?? 0));
+        $modeLocked = $this->modeLocked($raffle);
+        $mercadoPago = $this->ownerUsesMercadoPago();
+        $settings = $this->formSettings($request, $raffle, $modeLocked, $mercadoPago);
 
         $vars = [
-            'header' => $this->formHeader($raffle),
-            'raffle_title' => e((string) $request->old('title', $raffle?->title ?? '')),
+            'header' => $this->formHeader($raffle).$this->status($request).($draft !== [] ? $this->draftNotice() : ''),
+            'raffle_title' => e((string) $request->old('title', $raffle?->title ?? ($draft['title'] ?? ''))),
             'description' => e((string) $request->old('description', $raffle?->description ?? '')),
             'draw_rules' => e((string) $request->old('draw_rules', $raffle?->draw_rules ?? '')),
             'generated_numbers' => $total > 0 ? $total : '',
             'numbers_locked' => $locked ? 'readonly aria-readonly="true"' : '',
+            'price_locked' => $locked ? 'readonly aria-readonly="true"' : '',
             'numbers_max' => self::NUMBERS_MAX,
             'price' => $priceValue === null ? '' : number_format($priceValue, 2, $decimal, $thousands),
             'currency_symbol' => e(Money::symbol($currency)),
@@ -300,9 +382,20 @@ class RaffleController extends PanelController
             'cancel_url' => e(url($editing ? '/admin/sortition/'.$raffle->id.'/listSortition' : '/admin/sortition')),
             'max_kb' => self::PHOTO_MAX_KB,
             'max_mb' => self::PHOTO_MAX_KB / 1024,
+            'mode_pick_checked' => $settings['selection_mode'] === Raffle::MODE_PICK ? 'checked' : '',
+            'mode_random_checked' => $settings['selection_mode'] === Raffle::MODE_RANDOM ? 'checked' : '',
+            'mode_locked' => $modeLocked ? 'disabled aria-disabled="true"' : '',
+            'min_per_order' => $settings['min_per_order'],
+            'max_per_order' => $settings['max_per_order'] ?? '',
+            'require_email_locked' => $mercadoPago ? 'disabled aria-disabled="true"' : '',
+            'expiration_options' => $this->expirationOptions($settings['reservation_minutes']),
         ];
+        foreach (self::BOOLEAN_SETTINGS as $field) {
+            $vars[$field.'_checked'] = $settings[$field] ? 'checked' : '';
+        }
 
-        foreach (['title', 'generated_numbers', 'price', 'date_sortition', 'description', 'draw_rules', 'photos'] as $field) {
+        $fields = ['title', 'generated_numbers', 'price', 'date_sortition', 'description', 'draw_rules', 'photos', ...self::MODEL_SETTINGS];
+        foreach ($fields as $field) {
             $message = $errors?->first($field === 'photos' ? 'photos*' : $field) ?: '';
             $vars['err_'.$field] = $message === '' ? ''
                 : '<p class="adm-field__error" id="'.$field.'-error"><i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i>'.e($message).'</p>';
@@ -314,7 +407,7 @@ class RaffleController extends PanelController
             'editing' => $editing,
             'locked' => $locked,
             'showFee' => ! $editing || $raffle->status === Raffle::STATUS_AWAITING_PAYMENT,
-            'fee' => PlatformSetting::pricePerNumber(),
+            ...PlatformSetting::releaseFeeRule(),
             'currency' => $currency,
             'decimal' => $decimal,
             'thousands' => $thousands,
@@ -322,12 +415,106 @@ class RaffleController extends PanelController
             'hasErrors' => $errors !== null && $errors->any(),
             'photos' => $editing ? $this->photoItems($raffle) : [],
             'deleteUrl' => $editing ? url('/admin/sortition/'.$raffle->id.'/deleteImageSortition') : '',
+            'modeLocked' => $modeLocked,
+            'mercadoPago' => $mercadoPago,
+            'settings' => $settings,
+            'expirationOptions' => Raffle::EXPIRATION_OPTIONS,
+            'maxNumbersPerOrder' => ReserveNumbersRequest::MAX_NUMBERS,
         ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE);
 
         // Por último: textos do usuário com "{{...}}" não podem ser trocados por outras variáveis da view.
         $vars['data'] = str_replace('{{', '{\u007b', (string) $json);
 
         return LegacyView::render('admin/modules/sortition/form', $vars);
+    }
+
+    /**
+     * Valores do modelo/configurações avançadas para o form: old() → rifa → default. Com o modelo travado
+     * vale sempre o da rifa; com Mercado Pago o e-mail do colaborador aparece obrigatório.
+     *
+     * @return array{selection_mode: string, allow_random: bool, min_per_order: int, max_per_order: ?int, reservation_minutes: ?int, require_email: bool, show_progress: bool, show_participants: bool, show_ranking: bool, show_purchase_alerts: bool, show_raised: bool}
+     */
+    private function formSettings(Request $request, ?Raffle $raffle, bool $modeLocked, bool $mercadoPago): array
+    {
+        $current = $raffle ?? new Raffle;
+        $value = fn (string $field): mixed => $request->session()->hasOldInput($field)
+            ? $request->old($field)
+            : $current->getAttribute($field);
+
+        $flags = [];
+        foreach (self::BOOLEAN_SETTINGS as $field) {
+            $flags[$field] = filter_var($value($field), FILTER_VALIDATE_BOOLEAN);
+        }
+
+        $mode = $modeLocked ? (string) $current->selection_mode : (string) $value('selection_mode');
+        $minutes = filter_var($value('reservation_minutes'), FILTER_VALIDATE_INT);
+        $max = filter_var($value('max_per_order'), FILTER_VALIDATE_INT);
+        $min = filter_var($value('min_per_order'), FILTER_VALIDATE_INT);
+
+        return [
+            'selection_mode' => in_array($mode, Raffle::MODES, true) ? $mode : Raffle::MODE_PICK,
+            'allow_random' => $flags['allow_random'],
+            'min_per_order' => $min === false ? 1 : max(1, $min),
+            'max_per_order' => $max === false ? null : $max,
+            'reservation_minutes' => in_array($minutes, Raffle::EXPIRATION_OPTIONS, true) ? $minutes : null,
+            'require_email' => $mercadoPago || $flags['require_email'],
+            'show_progress' => $flags['show_progress'],
+            'show_participants' => $flags['show_participants'],
+            'show_ranking' => $flags['show_ranking'],
+            'show_purchase_alerts' => $flags['show_purchase_alerts'],
+            'show_raised' => $flags['show_raised'],
+        ];
+    }
+
+    /**
+     * Opções do select de expiração da reserva (Raffle::EXPIRATION_OPTIONS), com a atual marcada.
+     */
+    private function expirationOptions(?int $selected): string
+    {
+        $html = '';
+        foreach (Raffle::EXPIRATION_OPTIONS as $minutes) {
+            $label = __('admin.raffle_form.advanced.expiration_options.'.($minutes ?? 'none'));
+            $html .= '<option value="'.($minutes ?? '').'"'.($minutes === $selected ? ' selected' : '').'>'.e($label).'</option>';
+        }
+
+        return $html;
+    }
+
+    /**
+     * Rascunho montado no simulador da home (?title=&numbers=&price=). Valores fora das regras são ignorados.
+     *
+     * @return array{title?: string, numbers?: int, price?: string}
+     */
+    private function draftFromQuery(Request $request): array
+    {
+        $draft = [];
+
+        $title = trim(mb_substr((string) $request->query('title', ''), 0, 255));
+        if ($title !== '') {
+            $draft['title'] = $title;
+        }
+
+        $numbers = filter_var($request->query('numbers'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => self::NUMBERS_MAX]]);
+        if ($numbers !== false) {
+            $draft['numbers'] = $numbers;
+        }
+
+        $price = Money::parse((string) $request->query('price', ''));
+        if ($price !== null && $price > 0) {
+            $draft['price'] = number_format($price, 2, '.', '');
+        }
+
+        return $draft;
+    }
+
+    private function draftNotice(): string
+    {
+        return LegacyView::render('admin/components/notice', [
+            'tone' => 'paid',
+            'role' => 'status',
+            'icon' => 'bi-magic',
+            'message' => e(__('admin.raffle_form.draft_notice')),
+        ]);
     }
 
     private function formHeader(?Raffle $raffle): string
@@ -364,22 +551,35 @@ class RaffleController extends PanelController
             return redirect('/admin/sortition');
         }
 
-        $data = $this->validateForm($request, editing: true);
+        $modeLocked = $this->modeLocked($raffle);
+        $data = $this->validateForm($request, $raffle);
 
         $raffle->fill([
             'draw_date' => $data['date_sortition'] ?? null,
-            'number_price' => $data['price'],
             'title' => $data['title'],
             'description' => $data['description'] ?? '',
             'draw_rules' => $data['draw_rules'] ?? '',
             'photos' => json_encode(array_merge($raffle->photosList(), $this->uploadPhotos($request))),
         ]);
 
-        // A quantidade de números só pode mudar antes da rifa ser liberada
-        if ($raffle->status === Raffle::STATUS_AWAITING_PAYMENT && ! empty($data['generated_numbers'])) {
-            $raffle->total_numbers = (int) $data['generated_numbers'];
-            $raffle->setNumbersList(Raffle::generateNumbers((int) $data['generated_numbers']));
+        // Quantidade e preço só mudam antes da rifa ser liberada: a tarifa paga depende dos dois (teto em % do valor total).
+        if ($raffle->status === Raffle::STATUS_AWAITING_PAYMENT) {
+            $raffle->number_price = $data['price'];
+
+            $newTotal = (int) ($data['generated_numbers'] ?? 0);
+            if ($newTotal > 0 && $newTotal !== (int) $raffle->total_numbers) {
+                if (! $this->raffleNumbers->reset($raffle)) {
+                    return redirect('/admin/sortition/'.$raffle->id.'/edit?status=numbers_locked_payments');
+                }
+                $raffle->total_numbers = $newTotal;
+            }
         }
+
+        $settings = $this->modelSettings($data, $raffle);
+        if ($modeLocked) {
+            unset($settings['selection_mode']);
+        }
+        $raffle->fill($settings);
 
         $raffle->save();
 
@@ -397,8 +597,11 @@ class RaffleController extends PanelController
             return redirect('/admin/sortition?status=no_delete_status_dif');
         }
 
-        $numbers = $raffle->numbersList();
-        if (count(Raffle::filterBySituation($numbers, Raffle::RESERVED)) + count(Raffle::filterBySituation($numbers, Raffle::UNAVAILABLE)) > 0) {
+        if ($this->raffleNumbers->hasLivePayments($raffle)) {
+            return redirect('/admin/sortition?status=numbers_locked_payments');
+        }
+
+        if ($raffle->takenNumbers()->exists()) {
             return redirect('/admin/sortition?status=exists_numbers_selecteds');
         }
 
@@ -472,34 +675,51 @@ class RaffleController extends PanelController
         }
 
         $ids = array_values(array_filter(array_map('intval', (array) ($request->input('customers') ?? $request->input('idCustomer')))));
-        $changed = $manage->changeReserved($raffle, $ids, $confirm);
+        ['changed' => $changed, 'locked' => $locked] = $manage->changeReserved($raffle, $ids, $confirm);
         $key = $confirm ? 'confirmed' : 'cancelled';
+        $lockedMessage = $locked === [] ? null : trans_choice('admin.manage.toast.locked_payment', count($locked), ['numbers' => implode(', ', $locked)]);
 
         if (! $request->expectsJson()) {
-            return redirect($this->manageUrl($raffle->id, ['tab' => 'buyers', 'status' => $changed > 0 ? 'numbers_'.$key : 'nothing_changed']));
+            $status = match (true) {
+                $locked !== [] => 'numbers_locked_payment',
+                $changed > 0 => 'numbers_'.$key,
+                default => 'nothing_changed',
+            };
+
+            return redirect($this->manageUrl($raffle->id, ['tab' => 'buyers', 'status' => $status]));
         }
 
         if ($changed === 0) {
-            return response()->json(['status' => 'error', 'message' => __('admin.manage.toast.nothing_changed'), 'data' => $manage->payload($raffle)], 422);
+            return response()->json([
+                'status' => 'error',
+                'message' => $lockedMessage ?? __('admin.manage.toast.nothing_changed'),
+                'locked' => $locked,
+                'data' => $manage->payload($raffle),
+            ], $locked !== [] ? 409 : 422);
         }
+
+        $message = trans_choice('admin.manage.toast.'.$key, $changed, ['count' => AdminUi::integer($changed)]);
 
         return response()->json([
             'status' => 'success',
-            'message' => trans_choice('admin.manage.toast.'.$key, $changed, ['count' => AdminUi::integer($changed)]),
+            'message' => $lockedMessage === null ? $message : $message.' '.$lockedMessage,
             'changed' => $changed,
+            'locked' => $locked,
             'data' => $manage->payload($raffle),
         ]);
     }
 
     /** Gestão da rifa: abas Compradores (padrão), Bilhetes (grade) e Histórico. Sem jQuery. */
-    public function manage(Request $request, int $raffleId, AdminRaffleManage $manage): RedirectResponse|string
+    public function manage(Request $request, int $raffleId, AdminRaffleManage $manage, AdminRafflePayments $payments): RedirectResponse|string
     {
         $raffle = $this->ownedRaffle($raffleId);
         if (! $raffle) {
             return redirect('/admin/sortition');
         }
 
-        $this->releaseOrphanNumbers($raffle);
+        $paymentList = $payments->list($raffle, $request->query('payments') === AdminRafflePayments::FILTER_ATTENTION);
+
+        $this->raffleNumbers->releaseOrphans($raffle);
 
         $data = $manage->payload($raffle);
         $stats = AdminDashboard::stats($raffle);
@@ -511,7 +731,7 @@ class RaffleController extends PanelController
             'raffleId' => $raffle->id,
             'title' => $raffle->title,
             'shareUrl' => $shareUrl,
-            'reservationMinutes' => Raffle::RESERVATION_MINUTES,
+            'reservationMinutes' => $raffle->reservation_minutes,
             'tab' => $tab,
             'filter' => $pending > 0 ? 'pending' : 'all',
             'endpoints' => [
@@ -524,7 +744,7 @@ class RaffleController extends PanelController
 
         $content = LegacyView::render('admin/modules/sortition/manage/index', [
             'header' => $this->manageHeader($raffle, $shareUrl),
-            'flash' => $this->status($request),
+            'flash' => $this->suspendedNotice($raffle).$this->status($request),
             'paid' => AdminUi::integer($stats['paid']),
             'paid_amount' => e($raffle->formatMoney($stats['paid_amount'])),
             'reserved' => AdminUi::integer($stats['reserved']),
@@ -535,6 +755,12 @@ class RaffleController extends PanelController
             'buyers' => LegacyView::render('admin/modules/sortition/manage/buyers'),
             'tickets' => LegacyView::render('admin/modules/sortition/manage/tickets'),
             'history' => $this->historyPanel($raffle, $manage),
+            'payments_count' => $paymentList['attention'] > 0
+                ? '<span class="adm-chip__count adm-chip__count--danger" title="'.e(trans_choice('admin.manage.payments.attention_count', $paymentList['attention'], ['count' => AdminUi::integer($paymentList['attention'])])).'">'
+                    .AdminUi::integer($paymentList['attention']).'</span>'
+                : '',
+            // Nomes de compradores com "{{...}}" não podem virar variáveis da view
+            'payments' => str_replace('{{', '{&#123;', $this->paymentsPanel($raffle, $paymentList, $payments, $request->query('payments') === AdminRafflePayments::FILTER_ATTENTION)),
             // Por último: nomes de compradores com "{{...}}" não podem ser trocados por outras variáveis da view.
             'data' => str_replace('{{', '{\u007b', (string) $json),
         ]);
@@ -554,7 +780,7 @@ class RaffleController extends PanelController
             'breadcrumb' => $breadcrumb,
             'title' => e($raffle->title),
             'subtitle' => '<div class="adm-manage__meta">'
-                .AdminUi::badge(AdminUi::raffleStatus($raffle->status, $raffle->winnersList() !== []))
+                .AdminUi::badge(AdminUi::raffleBadgeKey($raffle))
                 .'<button type="button" class="adm-rl__link" x-data x-copy="$el.dataset.url" data-url="'.e($shareUrl).'" aria-label="'.$copy.'" title="'.$copy.'">'
                 .'<i class="bi bi-link-45deg" aria-hidden="true"></i><span class="adm-rl__url">'.e(preg_replace('#^https?://#', '', $shareUrl)).'</span>'
                 .'<i class="bi bi-files" aria-hidden="true"></i></button></div>',
@@ -562,6 +788,25 @@ class RaffleController extends PanelController
                 .e(__('admin.manage.public_page')).'</a>'
                 .'<a class="adm-btn adm-btn--secondary" href="'.e(url('/admin/sortition/'.$raffle->id.'/edit')).'"><i class="bi bi-pencil" aria-hidden="true"></i>'
                 .e(__('admin.raffles.menu.edit')).'</a>',
+        ]);
+    }
+
+    /** Aviso ao dono quando a gestão suspendeu a rifa (com data e motivo). */
+    private function suspendedNotice(Raffle $raffle): string
+    {
+        if (! $raffle->isSuspended()) {
+            return '';
+        }
+
+        return LegacyView::render('admin/components/notice', [
+            'tone' => 'danger',
+            'role' => 'alert',
+            'icon' => 'bi-pause-circle-fill',
+            // Motivo com "{{...}}" não pode virar variável da view
+            'message' => str_replace('{{', '{&#123;', e(__('admin.manage.suspended_notice', [
+                'date' => $raffle->suspended_at->translatedFormat(__('common.datetime_format')),
+                'reason' => (string) $raffle->suspended_reason,
+            ]))),
         ]);
     }
 
@@ -623,6 +868,176 @@ class RaffleController extends PanelController
         ]);
     }
 
+    /**
+     * Aba Pagamentos (renderizada no servidor): filtro "Com ocorrência" via ?payments=issues.
+     *
+     * @param  array{items: list<array{payment: NumberPayment, other_account: bool, attention: bool, checkable: bool, resolvable: bool, issue: string|null}>, total: int, attention: int}  $list
+     */
+    private function paymentsPanel(Raffle $raffle, array $list, AdminRafflePayments $payments, bool $onlyAttention): string
+    {
+        $chips = '';
+        foreach (['all' => $list['total'], AdminRafflePayments::FILTER_ATTENTION => $list['attention']] as $key => $count) {
+            $active = ($key === AdminRafflePayments::FILTER_ATTENTION) === $onlyAttention;
+            $href = $this->manageUrl($raffle->id, ['tab' => 'payments', 'payments' => $key === 'all' ? '' : $key]);
+
+            $chips .= '<a class="adm-chip'.($active ? ' is-active' : '').'" href="'.e(url($href)).'"'.($active ? ' aria-current="true"' : '').'>'
+                .($key === 'all' ? '' : '<i class="bi bi-exclamation-triangle" aria-hidden="true"></i>')
+                .e(__('admin.manage.payments.chip_'.$key))
+                .'<span class="adm-chip__count">'.AdminUi::integer($count).'</span></a>';
+        }
+
+        $rows = '';
+        foreach ($list['items'] as $item) {
+            $rows .= $this->paymentRow($raffle, $item, $payments);
+        }
+
+        $body = match (true) {
+            $rows !== '' => LegacyView::render('admin/modules/sortition/manage/payments_table', ['rows' => $rows]),
+            $onlyAttention => LegacyView::render('admin/components/empty_state', [
+                'icon' => 'bi-check-circle',
+                'title' => e(__('admin.manage.payments.no_attention_title')),
+                'text' => e(__('admin.manage.payments.no_attention_text')),
+                'cta' => '',
+            ]),
+            default => LegacyView::render('admin/components/empty_state', [
+                'icon' => 'bi-credit-card',
+                'title' => e(__('admin.manage.payments.empty_title')),
+                'text' => e(__('admin.manage.payments.empty_text')),
+                'cta' => '',
+            ]),
+        };
+
+        return LegacyView::render('admin/modules/sortition/manage/payments', ['chips' => $chips, 'body' => $body]);
+    }
+
+    /** @param  array{payment: NumberPayment, other_account: bool, attention: bool, checkable: bool, resolvable: bool, issue: string|null}  $item */
+    private function paymentRow(Raffle $raffle, array $item, AdminRafflePayments $payments): string
+    {
+        $payment = $item['payment'];
+        $buyer = $payments->buyerName($payment);
+
+        $numbers = '';
+        $shown = array_slice($payment->numbers, 0, 12);
+        foreach ($shown as $number) {
+            $numbers .= '<span class="adm-num-chip">'.e($raffle->label((int) $number)).'</span>';
+        }
+        $rest = count($payment->numbers) - count($shown);
+        if ($rest > 0) {
+            $numbers .= '<span class="adm-num-chip adm-num-chip--more">+'.AdminUi::integer($rest).'</span>';
+        }
+
+        $action = $item['checkable']
+            ? '<form method="post" action="'.e(url('/admin/sortition/'.$raffle->id.'/payments/'.$payment->id.'/check')).'">'.csrf_field()
+                .'<button type="submit" class="adm-btn adm-btn--secondary adm-btn--sm" title="'.e(__('admin.manage.payments.check_hint')).'">'
+                .'<i class="bi bi-arrow-repeat" aria-hidden="true"></i>'.e(__('admin.manage.payments.check')).'</button></form>'
+            : '';
+
+        if ($item['resolvable']) {
+            $action .= '<form method="post" class="adm-pay__resolve" action="'.e(url('/admin/sortition/'.$raffle->id.'/payments/'.$payment->id.'/resolve')).'"'
+                .' x-data @submit.prevent="if (await $store.confirm.ask({ title: $t(\'payment_resolve_title\'), message: $t(\'payment_resolve_text\', { buyer: $el.dataset.buyer }), confirmLabel: $t(\'payment_resolve_ok\') })) { $el.submit() }"'
+                .' data-buyer="'.e($buyer).'">'.csrf_field()
+                .'<button type="submit" class="adm-btn adm-btn--secondary adm-btn--sm" title="'.e(__('admin.manage.payments.resolve_hint')).'">'
+                .'<i class="bi bi-check2-circle" aria-hidden="true"></i>'.e(__('admin.manage.payments.resolve')).'</button></form>';
+        }
+
+        $notices = [];
+        if ($item['other_account']) {
+            $notices[] = ['pending', 'bi-shuffle', __('admin.manage.payments.other_account', [
+                'account' => (string) $payment->gateway_collector_id,
+                'gateway' => app(PaymentGateways::class)->labelFor((string) ($payment->gateway ?: NumberPayment::DEFAULT_GATEWAY), $this->customer()),
+                'buyer' => $buyer,
+            ])];
+        }
+        if ($item['issue'] !== null) {
+            $resolvedAt = $payment->hasOpenIssue() ? null : $payment->issue_resolved_at;
+            $notices[] = $resolvedAt === null
+                ? ['danger', 'bi-exclamation-triangle-fill', $item['issue']]
+                : ['paid', 'bi-check-circle-fill', __('admin.manage.payments.issue_resolved', [
+                    'issue' => $item['issue'],
+                    'date' => $resolvedAt->translatedFormat(__('common.date_format')),
+                ])];
+        }
+        if ($payment->released_at !== null) {
+            $notices[] = ['pending', 'bi-unlock', __('admin.manage.payments.released', [
+                'date' => $payment->released_at->translatedFormat(__('common.datetime_format')),
+            ])];
+        }
+
+        $notice = '';
+        foreach ($notices as [$tone, $icon, $text]) {
+            $notice .= LegacyView::render('admin/components/notice', ['tone' => $tone, 'role' => 'note', 'icon' => $icon, 'message' => e($text)]);
+        }
+
+        $statusKey = AdminUi::paymentStatus((string) $payment->status);
+        $date = $payment->paid_at ?? $payment->created_at;
+
+        return LegacyView::render('admin/modules/sortition/manage/payment_row', [
+            'id' => $payment->id,
+            'row_class' => $item['attention'] ? ' is-attention' : '',
+            'datetime' => e($date?->toIso8601String() ?? ''),
+            'date' => e($date ? $date->translatedFormat(__('common.datetime_format')) : '—'),
+            'buyer' => e($buyer),
+            'numbers' => '<div class="adm-num-chips">'.$numbers.'</div>',
+            'amount' => e($raffle->formatMoney((float) $payment->amount)),
+            'method' => e(__('admin.manage.payments.methods.'.($payment->method === NumberPayment::METHOD_CHECKOUT_PRO ? 'checkout_pro' : 'pix'))),
+            'badge' => AdminUi::badge($statusKey, $item['other_account'] ? __('admin.manage.payments.status_other_account') : null),
+            'action' => $action,
+            'notice' => $notice === '' ? '' : '<tr class="adm-pay__issue"><td colspan="7">'.$notice.'</td></tr>',
+        ]);
+    }
+
+    /**
+     * "Conferir agora": consulta o pagamento na API do Mercado Pago do dono e aplica o resultado (dono da rifa apenas).
+     * Pendentes de outra conta não são consultados (o token conectado não enxerga esse pagamento).
+     */
+    public function checkPayment(int $raffleId, int $paymentId, NumberPaymentSync $sync, AdminRafflePayments $payments): RedirectResponse
+    {
+        $raffle = $this->ownedRaffle($raffleId);
+        $payment = $raffle ? NumberPayment::query()->where('raffle_id', $raffle->id)->find($paymentId) : null;
+        abort_if(! $payment, 404);
+
+        $status = match (true) {
+            $payment->isFromOtherAccount($payments->ownerAccounts($raffle)) => 'payment_other_account',
+            ! in_array($payment->status, AdminRafflePayments::CHECKABLE_STATUSES, true) => 'payment_not_checkable',
+            default => null,
+        };
+
+        if ($status === null) {
+            $wasStatus = $payment->status;
+            $payment = $sync->sync($payment);
+            $status = match (true) {
+                $payment->isApproved() => 'payment_checked_approved',
+                $payment->status !== $wasStatus => 'payment_checked_updated',
+                default => 'payment_checked_unchanged',
+            };
+        }
+
+        return redirect($this->manageUrl($raffle->id, ['tab' => 'payments', 'status' => $status]));
+    }
+
+    /**
+     * "Marcar como resolvida": a ocorrência deixa de contar nos avisos (lista de rifas, dashboard, filtro "Com ocorrência"),
+     * mas continua no histórico. Só o dono da rifa; uma ocorrência nova no mesmo pagamento reabre.
+     */
+    public function resolvePaymentIssue(int $raffleId, int $paymentId): RedirectResponse
+    {
+        $raffle = $this->ownedRaffle($raffleId);
+        $payment = $raffle ? NumberPayment::query()->where('raffle_id', $raffle->id)->find($paymentId) : null;
+        abort_if(! $payment, 404);
+
+        $status = 'payment_issue_not_open';
+        DB::transaction(function () use ($payment, &$status) {
+            $locked = NumberPayment::query()->lockForUpdate()->find($payment->id);
+            if ($locked?->hasOpenIssue()) {
+                $locked->resolveIssue($this->customer()->id);
+                $locked->save();
+                $status = 'payment_issue_resolved';
+            }
+        });
+
+        return redirect($this->manageUrl($raffle->id, ['tab' => 'payments', 'status' => $status]));
+    }
+
     /** @param  array<string, string>  $query  (tab=buyers é o padrão e sai da URL) */
     private function manageUrl(int $raffleId, array $query = []): string
     {
@@ -651,6 +1066,12 @@ class RaffleController extends PanelController
         $selected = array_values(array_unique(array_filter(array_map('intval', is_array($input) ? $input : explode(',', (string) $input)))));
         $email = trim((string) $request->input('email'));
         $phone = Customer::onlyDigitsPhone($request->input('phone'));
+
+        if ($raffle->isSuspended()) {
+            return $json
+                ? response()->json(['status' => 'error', 'message' => __('admin.manage.suspended_blocked')], 423)
+                : redirect($this->manageUrl($raffle->id, ['tab' => 'tickets']));
+        }
 
         $error = match (true) {
             $selected === [] => 'no_numbers',
@@ -746,7 +1167,8 @@ class RaffleController extends PanelController
     }
 
     /**
-     * Ganhadores e encerramento: 1. resultado da Loteria Federal → 2. número sorteado → 3. prévia do ganhador → 4. confirmar.
+     * Ganhadores e encerramento: um formulário só (número + prêmio, com o comprador aparecendo ao digitar), atalho recolhido
+     * para os números da Loteria Federal que cabem na rifa e a lista em ordem de prêmio (1º no topo).
      */
     public function winners(Request $request, int $raffleId, LoteriaFederal $loteria): RedirectResponse|string
     {
@@ -761,23 +1183,29 @@ class RaffleController extends PanelController
 
         $items = '';
         foreach ($winners as $key => $winner) {
-            $items .= $this->winnerItem($raffle, $winner, $key, $celebrate && $key === 0);
+            $items .= $this->winnerItem($raffle, $winner, $key, $celebrate && $key === array_key_last($winners));
         }
 
         $prizes = '';
         foreach ($lottery['prizes'] as $prize) {
             $suggestion = LoteriaFederal::suggestedNumber($prize['ticket'], (int) $raffle->total_numbers);
+            if ($suggestion === null) {
+                continue;
+            }
             $prizes .= LegacyView::render('admin/modules/sortition/finish/prize', [
+                'number' => $suggestion,
                 'position' => e(__('admin.winners.lottery.position', ['position' => $prize['position']])),
                 'ticket' => e($prize['ticket']),
-                'action' => $suggestion !== null
-                    ? '<button type="button" class="adm-btn adm-btn--secondary adm-btn--sm" @click="pick('.$suggestion.')">'
-                        .'<i class="bi bi-arrow-down-circle" aria-hidden="true"></i>'.e(__('admin.winners.lottery.use', ['number' => $raffle->label($suggestion)])).'</button>'
-                    : '<span class="adm-hint">'.e(__('admin.winners.lottery.out_of_range')).'</span>',
+                'use' => e(__('admin.winners.lottery.use', ['number' => $raffle->label($suggestion)])),
             ]);
         }
+        $prizesBlock = match (true) {
+            $prizes !== '' => '<ul class="adm-prizes">'.$prizes.'</ul>',
+            $lottery['prizes'] !== [] => '<p class="adm-muted-note">'.e(__('admin.winners.lottery.none_in_range', ['total' => $raffle->label((int) $raffle->total_numbers)])).'</p>',
+            default => '<p class="adm-muted-note">'.e(__('admin.dashboard.lottery.unavailable')).'</p>',
+        };
 
-        $pending = count(Raffle::filterBySituation($raffle->numbersList(), Raffle::RESERVED));
+        $pending = $raffle->numberCounts()['reserved'];
 
         $content = LegacyView::render('admin/modules/sortition/finish/winnerLottery', [
             'header' => $this->raffleHeader($raffle, __('admin.winners.title'),
@@ -795,7 +1223,8 @@ class RaffleController extends PanelController
             'number_hint' => e(__('admin.winners.number.hint', ['total' => $raffle->label((int) $raffle->total_numbers)])),
             'lottery_contest' => e($lottery['contest']),
             'lottery_date' => e($lottery['date']),
-            'prizes' => $prizes !== '' ? '<ul class="adm-prizes">'.$prizes.'</ul>' : '<p class="adm-muted-note">'.e(__('admin.dashboard.lottery.unavailable')).'</p>',
+            'prizes' => $prizesBlock,
+            'next_position' => e(__('admin.winners.position', ['position' => count($winners) + 1])),
             'count' => AdminUi::integer(count($winners)),
             'winner_list' => $items !== ''
                 ? '<ul class="adm-winners__list">'.$items.'</ul>'
@@ -829,6 +1258,9 @@ class RaffleController extends PanelController
             'label' => e($label),
             'badge' => $hasBuyer ? AdminUi::badge('winner') : AdminUi::badge('available', __('admin.winners.no_buyer')),
             'name' => $hasBuyer ? e((string) $winner->name) : e(__('admin.winners.no_buyer_text')),
+            'prize' => '<p class="adm-winner__prize"><i class="bi bi-gift" aria-hidden="true"></i>'
+                .e(__('admin.winners.position', ['position' => $key + 1]))
+                .(($prize = (string) ($winner->prize ?? '')) !== '' ? ' · '.str_replace('{{', '{&#123;', e($prize)) : '').'</p>',
             'meta' => $meta ? '<p class="adm-winner__meta">'.implode('', $meta).'</p>' : '',
             'whatsapp' => $phone !== ''
                 ? '<a class="adm-btn adm-btn--whatsapp adm-btn--sm" href="'.e('https://wa.me/55'.$phone).'" target="_blank" rel="noopener">'
@@ -904,8 +1336,8 @@ class RaffleController extends PanelController
      */
     private function buyerOf(Raffle $raffle, int $number): ?array
     {
-        $drawn = collect($raffle->numbersList())->first(fn ($n) => (int) $n->number === $number);
-        if (! $drawn || ! in_array($drawn->situation, [Raffle::RESERVED, Raffle::UNAVAILABLE], true) || empty($drawn->customer_id)) {
+        $drawn = $raffle->takenNumbers()->where('number', $number)->first();
+        if (! $drawn || empty($drawn->customer_id)) {
             return null;
         }
 
@@ -936,12 +1368,13 @@ class RaffleController extends PanelController
         }
 
         $customer = $this->buyerOf($raffle, $numberPost)[0] ?? null;
+        $prize = Str::limit(trim((string) $request->input('prize', '')), 120, '');
 
         $entry = $customer
-            ? ['number' => $numberPost, 'name' => $customer->name, 'email' => $customer->email, 'phone' => $customer->phone]
-            : ['number' => $numberPost, 'name' => 'Não Possui Ganhador', 'email' => '', 'phone' => ''];
+            ? ['number' => $numberPost, 'name' => $customer->name, 'email' => $customer->email, 'phone' => $customer->phone, 'prize' => $prize]
+            : ['number' => $numberPost, 'name' => 'Não Possui Ganhador', 'email' => '', 'phone' => '', 'prize' => $prize];
 
-        $raffle->winners = json_encode(array_merge([$entry], $winners));
+        $raffle->winners = json_encode([...$winners, $entry]);
         $raffle->save();
 
         return redirect($back.'?status=created_winner');
@@ -974,41 +1407,40 @@ class RaffleController extends PanelController
             return redirect('/admin/sortition/'.$raffleId.'/winnerLottery?status=winner_not_exists');
         }
 
-        $this->releaseOrphanNumbers($raffle);
+        $this->raffleNumbers->releaseOrphans($raffle);
         $raffle->update(['status' => Raffle::STATUS_FINISHED]);
 
         return redirect('/admin/sortition?status=update_finish_sortition');
     }
 
-    /** Números reservados/vendidos sem cliente voltam a ficar disponíveis. */
-    private function releaseOrphanNumbers(Raffle $raffle): array
+    /**
+     * Valida o formulário de rifa. Campos do modelo/configurações avançadas ausentes mantêm o valor atual
+     * (ou o default na criação); checkbox enviado como "on"/"1"/"0" vira booleano antes de validar.
+     */
+    private function validateForm(Request $request, ?Raffle $raffle): array
     {
-        $numbers = $raffle->numbersList();
-        $changed = false;
-
-        foreach ($numbers as $number) {
-            if ($number->situation !== Raffle::AVAILABLE && empty($number->customer_id)) {
-                $number->situation = Raffle::AVAILABLE;
-                $changed = true;
-            }
-        }
-
-        if ($changed) {
-            $raffle->setNumbersList($numbers);
-            $raffle->save();
-        }
-
-        return $numbers;
-    }
-
-    private function validateForm(Request $request, bool $editing = false): array
-    {
+        $editing = $raffle !== null;
         // Preço mascarado no formato do idioma ("R$ 1.234,56" / "$1,234.56"); inválido segue como veio e falha em numeric.
         $price = Money::parse((string) $request->input('price'));
         $request->merge([
             'price' => $price ?? $request->input('price'),
             'date_sortition' => $request->filled('date_sortition') ? $request->input('date_sortition') : null,
         ]);
+
+        foreach (self::BOOLEAN_SETTINGS as $field) {
+            if ($request->has($field)) {
+                $value = $request->input($field);
+                $request->merge([$field => filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? $value]);
+            }
+        }
+
+        // Limites por reserva comparados ao total que a rifa terá depois de salvar (travado após a liberação).
+        $total = $editing && $raffle->status !== Raffle::STATUS_AWAITING_PAYMENT
+            ? (int) $raffle->total_numbers
+            : (int) ($request->input('generated_numbers') ?: $raffle?->total_numbers ?: 0);
+        $minPerOrder = filter_var($request->input('min_per_order', $raffle?->min_per_order ?? 1), FILTER_VALIDATE_INT);
+        $minPerOrder = $minPerOrder === false ? 1 : max(1, $minPerOrder);
+        $upTo = fn (string $rule): array => $total > 0 ? [$rule.':'.$total] : [];
 
         $message = fn (string $key, array $params = []) => __('admin.raffle_form.errors.'.$key, $params);
         $range = $message('numbers_range', ['max' => AdminUi::integer(self::NUMBERS_MAX)]);
@@ -1022,6 +1454,17 @@ class RaffleController extends PanelController
             'date_sortition' => ['nullable', 'date'],
             'photos' => ['nullable', 'array'],
             'photos.*' => ['image', 'max:'.self::PHOTO_MAX_KB],
+            'selection_mode' => ['sometimes', 'required', 'string', Rule::in(Raffle::MODES)],
+            'allow_random' => ['sometimes', 'boolean'],
+            'require_email' => ['sometimes', 'boolean'],
+            'show_progress' => ['sometimes', 'boolean'],
+            'show_participants' => ['sometimes', 'boolean'],
+            'show_ranking' => ['sometimes', 'boolean'],
+            'show_purchase_alerts' => ['sometimes', 'boolean'],
+            'show_raised' => ['sometimes', 'boolean'],
+            'min_per_order' => ['sometimes', 'required', 'integer', 'min:1', ...$upTo('max')],
+            'max_per_order' => ['sometimes', 'nullable', 'integer', 'min:'.$minPerOrder, ...$upTo('max')],
+            'reservation_minutes' => ['sometimes', 'nullable', 'integer', Rule::in(array_values(array_filter(Raffle::EXPIRATION_OPTIONS)))],
         ], [
             'title.required' => $message('title_required'),
             'title.max' => $message('title_max', ['max' => 255]),
@@ -1035,7 +1478,65 @@ class RaffleController extends PanelController
             'date_sortition.date' => $message('date_invalid'),
             'photos.*.image' => $message('photo_image'),
             'photos.*.max' => $message('photo_size', ['size' => self::PHOTO_MAX_KB / 1024]),
+            'selection_mode.*' => $message('mode_invalid'),
+            'allow_random.boolean' => $message('option_invalid'),
+            'require_email.boolean' => $message('option_invalid'),
+            'show_progress.boolean' => $message('option_invalid'),
+            'show_participants.boolean' => $message('option_invalid'),
+            'show_ranking.boolean' => $message('option_invalid'),
+            'show_purchase_alerts.boolean' => $message('option_invalid'),
+            'show_raised.boolean' => $message('option_invalid'),
+            'min_per_order.required' => $message('min_per_order_invalid'),
+            'min_per_order.integer' => $message('min_per_order_invalid'),
+            'min_per_order.min' => $message('min_per_order_invalid'),
+            'min_per_order.max' => $message('min_per_order_total', ['total' => AdminUi::integer($total)]),
+            'max_per_order.integer' => $message('max_per_order_invalid'),
+            'max_per_order.min' => $message('max_per_order_min', ['min' => AdminUi::integer($minPerOrder)]),
+            'max_per_order.max' => $message('max_per_order_total', ['total' => AdminUi::integer($total)]),
+            'reservation_minutes.*' => $message('expiration_invalid'),
         ]);
+    }
+
+    /**
+     * Colunas do modelo/configurações avançadas a gravar: valor validado quando enviado, senão o atual da rifa
+     * (ou o default na criação). Com Mercado Pago no dono, o e-mail do colaborador é sempre obrigatório.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function modelSettings(array $data, ?Raffle $raffle): array
+    {
+        $current = $raffle ?? new Raffle;
+        $settings = [];
+        foreach (self::MODEL_SETTINGS as $field) {
+            $settings[$field] = array_key_exists($field, $data) ? $data[$field] : $current->getAttribute($field);
+        }
+
+        foreach (self::BOOLEAN_SETTINGS as $field) {
+            $settings[$field] = (bool) $settings[$field];
+        }
+        $settings['min_per_order'] = max(1, (int) $settings['min_per_order']);
+        $settings['max_per_order'] = $settings['max_per_order'] === null ? null : (int) $settings['max_per_order'];
+        $settings['reservation_minutes'] = $settings['reservation_minutes'] === null ? null : (int) $settings['reservation_minutes'];
+
+        if ($this->ownerUsesMercadoPago()) {
+            $settings['require_email'] = true;
+        }
+
+        return $settings;
+    }
+
+    /** O gateway ativo do dono é o Mercado Pago (exige e-mail do colaborador na cobrança). */
+    private function ownerUsesMercadoPago(): bool
+    {
+        return app(PaymentGateways::class)->forOwner($this->customer())?->key() === MercadoPagoGateway::KEY;
+    }
+
+    /** O modelo (escolher números × só quantidade) não muda depois da liberação ou com números reservados/vendidos. */
+    private function modeLocked(?Raffle $raffle): bool
+    {
+        return $raffle !== null
+            && ($raffle->status !== Raffle::STATUS_AWAITING_PAYMENT || $raffle->takenNumbers()->exists());
     }
 
     /** @return array<int, string> */

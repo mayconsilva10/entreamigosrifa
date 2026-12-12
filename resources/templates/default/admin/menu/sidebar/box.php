@@ -1,13 +1,10 @@
 <aside class="adm-sidebar" id="adm-sidebar">
-  <a class="adm-sidebar__brand" href="{{URL}}/admin">
+  <a class="adm-sidebar__brand" href="{{home}}">
     <span class="adm-logo" aria-hidden="true"><img class="adm-logo__img" src="/storage/images/system/logo-mark.png" alt="" width="128" height="128"></span>
-    <span class="adm-sidebar__label">{{t:admin.brand}}</span>
+    <span class="adm-sidebar__label">{{brand}}</span>
   </a>
 
-  <a class="adm-btn adm-btn--primary adm-sidebar__cta" href="{{URL}}/admin/sortition/create" title="{{t:admin.nav.new_raffle}}">
-    <i class="bi bi-plus-lg" aria-hidden="true"></i>
-    <span class="adm-sidebar__label">{{t:admin.nav.new_raffle}}</span>
-  </a>
+  {{cta}}
 
   <nav class="adm-sidebar__nav" aria-label="{{t:admin.nav.main}}">
     <ul class="adm-nav">

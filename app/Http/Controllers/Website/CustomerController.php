@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Auth;
  * Formulário legado: redireciona de volta para /share/{codigo}.
  * AJAX (drawer do checkout, expectsJson): responde JSON em duas etapas,
  * "Telefone" -> (se o telefone for novo) "Nome".
+ * E-mail opcional (rifa com require_email): gravado no colaborador que ainda não tem e-mail.
  */
 class CustomerController extends SiteController
 {
@@ -30,8 +31,23 @@ class CustomerController extends SiteController
                 : redirect('/share/'.$codeShare.'?status=invalid_phone');
         }
 
+        $email = mb_strtolower(trim((string) $request->input('email')));
+        if ($email !== '' && (mb_strlen($email) > 255 || filter_var($email, FILTER_VALIDATE_EMAIL) === false)) {
+            return $wantsJson
+                ? response()->json(['message' => __('raffle.invalid_email'), 'errors' => ['email' => [__('raffle.invalid_email')]]], 422)
+                : redirect('/share/'.$codeShare.'?status=invalid_email');
+        }
+
         $customer = Customer::query()->where('phone', $phone)->first();
         $created = false;
+
+        // Só grava e-mail em quem ainda não tem: o login é só pelo telefone, então nunca troca um e-mail existente
+        $savesEmail = $email !== '' && blank($customer?->email);
+        if ($savesEmail && Customer::query()->where('email', $email)->exists()) {
+            return $wantsJson
+                ? response()->json(['message' => __('raffle.email_taken'), 'errors' => ['email' => [__('raffle.email_taken')]]], 422)
+                : redirect('/share/'.$codeShare.'?status=email_taken');
+        }
 
         if (! $customer) {
             if ($wantsJson && $name === '') {
@@ -41,9 +57,12 @@ class CustomerController extends SiteController
             $customer = Customer::query()->create([
                 'name' => mb_substr($name, 0, 255) ?: __('raffle.default_customer_name'),
                 'phone' => $phone,
+                'email' => $savesEmail ? $email : null,
                 'locale' => app()->getLocale(),
             ]);
             $created = true;
+        } elseif ($savesEmail) {
+            $customer->update(['email' => $email]);
         }
 
         Auth::guard('website')->login($customer);

@@ -32,5 +32,7 @@
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>
+        <env name="PLATFORM_PATH" value="g-teste-7f3k9q2m"/>
+        <env name="PLATFORM_ALLOWED_IPS" value=""/>
     </php>
 </phpunit>

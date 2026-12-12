@@ -2,17 +2,22 @@
 
 namespace App\Http\Controllers\Website;
 
-use App\Http\Controllers\Admin\CheckoutController;
+use App\Http\Controllers\Admin\CheckoutController as AdminCheckoutController;
 use App\Models\Customer;
+use App\Models\NumberPayment;
 use App\Models\Raffle;
+use App\Services\Gateways\PaymentGateways;
 use App\Services\MercadoPago;
+use App\Services\NumberPaymentSync;
+use App\Services\RafflePublicStats;
+use App\Support\Device;
 use App\Support\LegacyView;
 use App\Support\Media;
 use App\Support\OgImage;
 use App\Support\RaffleHelpers;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Vite;
 use Illuminate\Support\Str;
 
 /**
@@ -24,39 +29,56 @@ class SharedController extends SiteController
     {
         $raffle = Raffle::query()->with('customer')->where('share_code', $shareCode)->firstOrFail();
 
+        // Suspensa pela gestão: sem números, reserva nem pagamento (o motivo só aparece para o dono no /admin)
+        if ($raffle->isSuspended()) {
+            return $this->renderMasterShared(__('raffle.unavailable_title'), LegacyView::render('website/shared/unavailable'));
+        }
+
         // Rifa ainda não liberada: mostra o pagamento da liberação
         if ($raffle->status === Raffle::STATUS_AWAITING_PAYMENT) {
             if ($mp->syncApprovedPayment($raffle)) {
                 return redirect('/share/'.$raffle->share_code);
             }
 
-            return $this->renderMasterShared(__('raffle.page_payment'), CheckoutController::paymentPage('website', $raffle, $mp, 'sortitionWebsite'));
+            return $this->renderMasterShared(__('raffle.page_payment'), AdminCheckoutController::paymentPage('website', $raffle, $mp, 'sortitionWebsite'));
         }
 
         if ($raffle->status === Raffle::STATUS_FINISHED) {
-            return $this->renderMasterShared(__('raffle.page_draw'), $this->winnersPage($raffle));
+            return $this->renderMasterShared(
+                e($raffle->title).' | '.__('raffle.page_draw'),
+                $this->winnersPage($raffle),
+                $this->metas($raffle),
+                $this->viteAssets(),
+            );
         }
 
-        return $this->renderMasterShared(e($raffle->title).' | Entre Amigos Rifa', $this->raffle($request, $raffle), $this->metas($raffle), $this->viteAssets());
+        $isMobile = Device::isMobile($request);
+
+        return $this->renderMasterShared(
+            e($raffle->title).' | Entre Amigos Rifa',
+            $this->raffle($request, $raffle, $isMobile),
+            $this->metas($raffle),
+            $this->viteAssets(),
+            $isMobile ? 'rf-mobile' : '',
+        );
     }
 
-    private function raffle(Request $request, Raffle $raffle): string
+    /** Página da rifa: layout próprio para smartphone ou o layout responsivo padrão (desktop/tablet). */
+    private function raffle(Request $request, Raffle $raffle, bool $isMobile): string
     {
         $visitor = $this->visitor();
         $owner = $raffle->customer;
-        $numbers = $raffle->numbersList();
         $qtd = max(1, $raffle->total_numbers);
 
-        $reservedByMe = $visitor
-            ? array_column(Raffle::filterBySituation(Raffle::filterByCustomer($numbers, $visitor->id), Raffle::RESERVED), 'number')
-            : [];
+        $mine = $raffle->numbersOfCustomer($visitor?->id);
+        $reservedByMe = $mine['reserved'];
         $totalPay = round($raffle->number_price * count($reservedByMe), 2);
 
-        $taken = count(Raffle::filterBySituation($numbers, Raffle::UNAVAILABLE))
-            + count(Raffle::filterBySituation($numbers, Raffle::RESERVED));
+        $counts = $raffle->numberCounts();
+        $taken = $counts['paid'] + $counts['reserved'];
         $rules = trim(preg_replace('/\s+/', ' ', strip_tags(html_entity_decode((string) $raffle->draw_rules))));
 
-        return LegacyView::render('website/shared/shared', [
+        $vars = [
             'titleSortition' => e($raffle->title),
             'description' => $raffle->description,
             'price' => $raffle->formatMoney($raffle->number_price),
@@ -72,14 +94,108 @@ class SharedController extends SiteController
             'slides' => $this->slides($raffle),
             'soldPercent' => (int) floor($taken * 100 / $qtd),
             'qtdNumbers' => $raffle->total_numbers,
-            'availableNumbers' => count(Raffle::filterBySituation($numbers, Raffle::AVAILABLE)),
+            'availableNumbers' => max(0, (int) $raffle->total_numbers - $taken),
             'draw_rules' => $raffle->draw_rules,
             'rulesSummary' => e(Str::limit($rules, 180)),
             'rulesHidden' => $rules === '' && trim(strip_tags((string) $raffle->description)) === '' ? 'd-none' : '',
             // Pix da reserva já existente (atualizado via AJAX após cada nova reserva)
             'pagePaymentPix' => $reservedByMe ? RaffleHelpers::ownerPix($owner, $totalPay, implode(',', $reservedByMe)) : '',
-            'raffleData' => $this->raffleData($raffle, $numbers, $visitor),
+            'raffleData' => $this->raffleData($raffle, $mine, $visitor),
+        ];
+
+        // Valor arrecadado (só números pagos) junto da barra, quando o dono ligou show_raised
+        $raised = $raffle->show_raised
+            ? '<strong>'.e($raffle->formatMoney(round($raffle->number_price * $counts['paid'], 2))).'</strong> '.e(__('raffle.raised'))
+            : '';
+        $vars['raisedSuffix'] = $raised === '' ? '' : ' · '.$raised;
+        $vars['progressRight'] = $raised !== '' ? $raised
+            : e(str_replace('{{availableNumbers}}', (string) $vars['availableNumbers'], __('raffle.stat_available')));
+
+        // Barra de progresso só quando o dono deixou visível (show_progress)
+        $vars['progressSection'] = $raffle->show_progress
+            ? LegacyView::render($isMobile ? 'website/shared/progress_mobile' : 'website/shared/progress', $vars)
+            : '';
+        $vars['statsSection'] = $this->publicStats($raffle);
+        $vars['purchaseAlerts'] = $raffle->show_purchase_alerts ? LegacyView::render('website/shared/purchase_alerts') : '';
+
+        // Seletor de números e checkout são os mesmos nos dois layouts (mesmo contrato com o raffle.js)
+        $vars['pickerSection'] = $this->picker($raffle, $vars);
+        $vars['checkoutSection'] = LegacyView::render('website/shared/checkout', $vars);
+
+        return LegacyView::render($isMobile ? 'website/shared/shared_mobile' : 'website/shared/shared', $vars);
+    }
+
+    /**
+     * Bloco abaixo da barra: participantes + compras na última hora (show_participants) e top 3 (show_ranking).
+     * Some por inteiro quando as duas opções estão desligadas ou ainda não há vendas.
+     */
+    private function publicStats(Raffle $raffle): string
+    {
+        if (! $raffle->show_participants && ! $raffle->show_ranking) {
+            return '';
+        }
+
+        $stats = app(RafflePublicStats::class);
+        $participants = $raffle->show_participants ? $stats->participants($raffle) : 0;
+        $participantsBlock = $participants > 0 ? LegacyView::render('website/shared/public_participants', [
+            'participantsLabel' => e(trans_choice('raffle.stats_participants', $participants)),
+            'lastHourLabel' => e(trans_choice('raffle.stats_last_hour', $stats->purchasesLastHour($raffle))),
+        ]) : '';
+
+        $ranking = $raffle->show_ranking ? $stats->ranking($raffle) : [];
+        $items = '';
+        foreach ($ranking as $index => $buyer) {
+            $items .= LegacyView::render('website/shared/public_ranking_item', [
+                'position' => $index + 1,
+                'positionLabel' => e(__('raffle.ranking_position', ['position' => $index + 1])),
+                'name' => e($buyer['name']),
+                'numbersLabel' => e(trans_choice('raffle.ranking_numbers', $buyer['numbers'])),
+            ]);
+        }
+        $rankingBlock = $items !== '' ? LegacyView::render('website/shared/public_ranking', ['rankingItems' => $items]) : '';
+
+        if ($participantsBlock === '' && $rankingBlock === '') {
+            return '';
+        }
+
+        return LegacyView::render('website/shared/public_stats', [
+            'participantsBlock' => $participantsBlock,
+            'rankingBlock' => $rankingBlock,
         ]);
+    }
+
+    /**
+     * Seletor conforme o modelo da rifa: modo random = só o painel de quantidade (sem abas nem grade);
+     * modo pick = grade, com a aba Surpresinha apenas quando allow_random está ligado.
+     *
+     * @param  array<string, mixed>  $vars
+     */
+    private function picker(Raffle $raffle, array $vars): string
+    {
+        if ($raffle->isRandomMode()) {
+            $vars['pickerTitle'] = e(__('raffle.random_mode_title'));
+            $vars['pickerTabs'] = '';
+            $vars['pickerGrid'] = '';
+            $vars['pickerLucky'] = LegacyView::render('website/shared/picker_lucky', $vars + [
+                'luckyPanelAria' => 'role="region" aria-labelledby="rf-picker-title"',
+                'luckyHint' => e(__('raffle.random_mode_hint')),
+            ]);
+
+            return LegacyView::render('website/shared/picker', $vars);
+        }
+
+        $withLucky = $raffle->allowsRandomPick();
+        $vars['pickerTitle'] = e(__('raffle.pick_title'));
+        $vars['pickerTabs'] = $withLucky ? LegacyView::render('website/shared/picker_tabs', $vars) : '';
+        $vars['pickerLucky'] = $withLucky ? LegacyView::render('website/shared/picker_lucky', $vars + [
+            'luckyPanelAria' => 'role="tabpanel" aria-labelledby="rf-tab-lucky" x-show="mode === \'lucky\'" x-cloak',
+            'luckyHint' => e(__('raffle.lucky_hint')),
+        ]) : '';
+        $vars['pickerGrid'] = LegacyView::render('website/shared/picker_grid', $vars + [
+            'gridPanelAria' => $withLucky ? 'role="tabpanel" aria-labelledby="rf-tab-pick" x-show="mode === \'pick\'"' : '',
+        ]);
+
+        return LegacyView::render('website/shared/picker', $vars);
     }
 
     /** "em X dias" / "hoje" / "amanhã" até o sorteio; vazio se sem data ou já passou. */
@@ -121,23 +237,12 @@ class SharedController extends SiteController
     /**
      * Estado compacto da grade para o front (window.__RAFFLE__):
      * status = um caractere por número, na ordem (D disponível, R reservado, U pago/indisponível).
+     *
+     * @param  array{reserved: list<int>, paid: list<int>}  $mine
      */
-    private function raffleData(Raffle $raffle, array $numbers, ?Customer $visitor): string
+    private function raffleData(Raffle $raffle, array $mine, ?Customer $visitor): string
     {
-        $codes = [Raffle::AVAILABLE => 'D', Raffle::RESERVED => 'R', Raffle::UNAVAILABLE => 'U'];
-        usort($numbers, fn ($a, $b) => $a->number <=> $b->number);
-
-        $status = $mineReserved = $minePaid = [];
-        foreach ($numbers as $number) {
-            $status[] = $codes[$number->situation] ?? 'U';
-            if ($visitor && $number->customer_id == $visitor->id) {
-                if ($number->situation === Raffle::RESERVED) {
-                    $mineReserved[] = $number->number;
-                } elseif ($number->situation === Raffle::UNAVAILABLE) {
-                    $minePaid[] = $number->number;
-                }
-            }
-        }
+        $gateway = app(PaymentGateways::class)->forRaffle($raffle);
 
         $data = [
             'shareCode' => $raffle->share_code,
@@ -146,17 +251,32 @@ class SharedController extends SiteController
             'locale' => str_replace('_', '-', app()->getLocale()),
             'i18n' => trans('raffle_js'),
             'total' => (int) $raffle->total_numbers,
-            'status' => implode('', $status),
-            'mine' => ['reserved' => $mineReserved, 'paid' => $minePaid],
+            'status' => $raffle->statusString(),
+            'mine' => $mine,
             'drawDate' => RaffleHelpers::dateLottery($raffle),
-            'customer' => $visitor ? ['id' => $visitor->id, 'name' => $visitor->shortName()] : null,
-            'reservationMinutes' => Raffle::RESERVATION_MINUTES,
+            'customer' => $visitor ? ['id' => $visitor->id, 'name' => $visitor->shortName(), 'hasEmail' => filled($visitor->email)] : null,
+            // Modelo e limites (o servidor valida de novo na reserva; o cliente só espelha)
+            'mode' => $raffle->isRandomMode() ? Raffle::MODE_RANDOM : Raffle::MODE_PICK,
+            'allowRandom' => $raffle->allowsRandomPick(),
+            'minPerOrder' => $raffle->minPerOrder(),
+            'maxPerOrder' => $raffle->maxPerOrder(),
+            'requireEmail' => (bool) $raffle->require_email,
+            'showProgress' => (bool) $raffle->show_progress,
+            'reservationMinutes' => $raffle->reservation_minutes,
+            // Prazo real da reserva já existente do visitante (null = sem expiração ou nada reservado)
+            'reservationExpiresAt' => $raffle->reservationExpiresAtFor($visitor?->id)?->toIso8601String(),
+            // Avisos "Maria comprou o nº 036": só compras pagas e só quando o dono ligou a opção
+            'purchaseAlerts' => $raffle->show_purchase_alerts ? app(RafflePublicStats::class)->recentPurchases($raffle) : [],
             'endpoints' => [
                 'finish' => url('/checkoutFinish/'.$raffle->share_code),
                 'myNumbers' => url('/checkout/'.$raffle->share_code),
+                'mine' => url('/share/'.$raffle->share_code.'/mine'),
                 'reserve' => url('/api/v1/reserveNumbers/'.$raffle->share_code),
+                'reserveRandom' => url('/api/v1/reserveRandom/'.$raffle->share_code),
                 'register' => url('/customer/fastRegister'),
-                'mercadoPago' => MercadoPago::ownerToken($raffle->customer) !== '' ? url('/getMercadoPagoCheckOut/'.$raffle->share_code) : null,
+                'mercadoPago' => $gateway?->supportsCheckout() ? url('/getMercadoPagoCheckOut/'.$raffle->share_code) : null,
+                // Pix na conta Mercado Pago do dono, com baixa automática
+                'pix' => $gateway ? url('/checkout/'.$raffle->share_code.'/pix') : null,
             ],
         ];
 
@@ -166,19 +286,16 @@ class SharedController extends SiteController
     /** Tags do Vite (CSS/JS isolados da página da rifa); vazio se não houver build nem dev server. */
     private function viteAssets(): string
     {
-        if (! is_file(public_path('hot')) && ! is_file(public_path('build/manifest.json'))) {
-            return '';
-        }
-
-        return Vite::__invoke(['resources/css/raffle.css', 'resources/js/raffle.js'])->toHtml();
+        return $this->viteTags(['resources/css/raffle.css', 'resources/js/raffle.js']);
     }
 
+    /** Página do resultado: um cartão por prêmio, na ordem em que os números foram registrados. */
     private function winnersPage(Raffle $raffle): string
     {
         $items = '';
         $default = url('storage/images/profile/profile_default.png');
 
-        foreach ($raffle->winnersList() as $winner) {
+        foreach ($raffle->winnersList() as $position => $winner) {
             // Colaboradores do cadastro rápido não têm e-mail: procura também pelo telefone
             $customer = match (true) {
                 ! empty($winner->email) => Customer::query()->where('email', $winner->email)->first(),
@@ -186,14 +303,25 @@ class SharedController extends SiteController
                 default => null,
             };
 
+            $prize = (string) ($winner->prize ?? '');
+
             $items .= LegacyView::render('website/shared/customers/winners', [
-                'number' => $winner->number,
+                'number' => e($raffle->label((int) $winner->number)),
                 'name_winner' => e($winner->name ?: __('raffle.no_winner')),
+                'prize' => $prize !== '' ? '<p class="rf-winner__prize"><i class="bi bi-gift" aria-hidden="true"></i> '.str_replace('{{', '{&#123;', e($prize)).'</p>' : '',
                 'photo' => $customer ? $customer->photoUrl() : $default,
+                'place' => e(__('raffle.winners_place', ['position' => $position + 1])),
+                'highlight' => $position === 0 ? ' rf-winner--first' : '',
             ]);
         }
 
-        return LegacyView::render('website/shared/winner', ['pageItensWinners' => $items, 'title' => e($raffle->title)]);
+        return LegacyView::render('website/shared/winner', [
+            'pageItensWinners' => $items,
+            'title' => e($raffle->title),
+            'drawDate' => $raffle->draw_date
+                ? '<p class="rf-winners__date"><i class="bi bi-calendar-event" aria-hidden="true"></i> '.e(__('raffle.winners_draw_date', ['date' => $raffle->draw_date->translatedFormat(__('common.date_format'))])).'</p>'
+                : '',
+        ]);
     }
 
     /** Meta OG/Twitter: foto do prêmio + preço e data do sorteio no texto da prévia. */
@@ -204,9 +332,8 @@ class SharedController extends SiteController
         $offer = __('raffle.og_offer', ['price' => $price, 'date' => RaffleHelpers::dateLottery($raffle)]);
         $photo = $raffle->photosList()[0] ?? null;
 
-        $numbers = $raffle->numbersList();
-        $taken = count(Raffle::filterBySituation($numbers, Raffle::UNAVAILABLE))
-            + count(Raffle::filterBySituation($numbers, Raffle::RESERVED));
+        $counts = $raffle->numberCounts();
+        $taken = $counts['paid'] + $counts['reserved'];
         $card = OgImage::url($raffle, (int) floor($taken * 100 / max(1, $raffle->total_numbers)));
 
         return [
@@ -230,7 +357,69 @@ class SharedController extends SiteController
             'invalid_phone' => ['danger', __('raffle.status_invalid_phone')],
             'not_register_customer_fast' => ['warning', __('raffle.status_not_registered')],
             'not_selected_number' => ['warning', __('raffle.status_not_selected')],
+            'payment_failed' => ['warning', __('raffle.status_payment_failed')],
         ]);
+    }
+
+    /**
+     * Números do colaborador logado nesta rifa (drawer "Consultar meus números").
+     * Inclui o Pix do dono para o total reservado quando não há Mercado Pago
+     * e o pagamento pendente (Pix para voltar a pagar ou Checkout Pro em análise).
+     */
+    public function mine(string $shareCode, NumberPaymentSync $sync): JsonResponse
+    {
+        $visitor = $this->visitor();
+        if (! $visitor) {
+            return response()->json(['message' => __('raffle.status_not_registered')], 401);
+        }
+
+        $raffle = Raffle::query()->with('customer')->where('share_code', $shareCode)->firstOrFail();
+        $pending = $this->pendingPaymentOf($raffle, $visitor, $sync);
+        ['reserved' => $reserved, 'paid' => $paid] = $raffle->numbersOfCustomer($visitor->id);
+        $totalPay = round($raffle->number_price * count($reserved), 2);
+
+        return response()->json([
+            'customer' => ['id' => $visitor->id, 'name' => $visitor->shortName()],
+            'reserved' => $reserved,
+            'paid' => $paid,
+            'total_pay' => $totalPay,
+            'total_pay_label' => $raffle->formatMoney($totalPay),
+            'expires_at' => $reserved ? $raffle->reservationExpiresAtFor($visitor->id)?->toIso8601String() : null,
+            'pix_html' => $reserved && ! $raffle->isSuspended() && ! MercadoPago::acceptsNumberPayments($raffle)
+                ? RaffleHelpers::ownerPix($raffle->customer, $totalPay, implode(',', $reserved))
+                : null,
+            'pending_payment' => $pending ? [
+                'id' => $pending->id,
+                'method' => $pending->method,
+                'numbers' => $pending->numbers,
+                'total_pay_label' => $raffle->formatMoney($pending->amount),
+                'expires_at' => $pending->expires_at?->toIso8601String(),
+                'in_review' => $pending->method === NumberPayment::METHOD_CHECKOUT_PRO
+                    && $pending->gatewayStatus()?->isOpen() === true,
+            ] : null,
+        ]);
+    }
+
+    /**
+     * Pagamento pendente e ainda válido (ou Checkout Pro em análise) do colaborador nesta rifa (conferido na API no máximo a cada poucos segundos).
+     * Só quando a rifa aceita o Mercado Pago do dono; o QR Code não vai nesta resposta.
+     */
+    private function pendingPaymentOf(Raffle $raffle, Customer $visitor, NumberPaymentSync $sync): ?NumberPayment
+    {
+        if (! MercadoPago::acceptsNumberPayments($raffle)) {
+            return null;
+        }
+
+        $pending = NumberPayment::query()
+            ->where('raffle_id', $raffle->id)
+            ->where('customer_id', $visitor->id)
+            ->pending()
+            ->latest('id')
+            ->first();
+
+        $pending = $pending ? $sync->syncIfStale($pending) : null;
+
+        return $pending?->isPending() && (! $pending->isExpired() || $pending->isInReview()) ? $pending : null;
     }
 
     /** Lista simples dos números de um colaborador. */
@@ -239,8 +428,8 @@ class SharedController extends SiteController
         $raffle = Raffle::query()->where('share_code', $shareCode)->firstOrFail();
 
         $html = '';
-        foreach (Raffle::filterByCustomer($raffle->numbersList(), $idCustomer) as $number) {
-            $html .= LegacyView::render('website/checkout/list', ['number' => $number->number, 'css' => '', 'category' => '']);
+        foreach ($raffle->takenNumbers()->where('customer_id', $idCustomer)->orderBy('number')->pluck('number') as $number) {
+            $html .= LegacyView::render('website/checkout/list', ['number' => $number, 'css' => '', 'category' => '']);
         }
 
         return $this->renderMaster('Entre Amigos', $html, 'index');

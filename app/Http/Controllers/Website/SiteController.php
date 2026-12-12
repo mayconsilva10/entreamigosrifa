@@ -4,8 +4,10 @@ namespace App\Http\Controllers\Website;
 
 use App\Http\Controllers\Controller;
 use App\Models\Customer;
+use App\Support\GlobalNotice;
 use App\Support\LegacyView;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Vite;
 
 /**
  * Base do site público.
@@ -18,6 +20,20 @@ abstract class SiteController extends Controller
         return auth('website')->user();
     }
 
+    /**
+     * Tags do Vite para as entradas informadas; vazio se não houver build nem dev server.
+     *
+     * @param  list<string>  $entries
+     */
+    protected function viteTags(array $entries): string
+    {
+        if (! is_file(public_path('hot')) && ! is_file(public_path('build/manifest.json'))) {
+            return '';
+        }
+
+        return Vite::__invoke($entries)->toHtml();
+    }
+
     protected function renderMaster(string $title, string $content, string $css = ''): string
     {
         return LegacyView::render('website/__master', [
@@ -27,10 +43,11 @@ abstract class SiteController extends Controller
         ]);
     }
 
-    protected function renderMasterShared(string $title, string $content, array $metas = [], string $viteAssets = ''): string
+    protected function renderMasterShared(string $title, string $content, array $metas = [], string $viteAssets = '', string $bodyClass = ''): string
     {
         return LegacyView::render('website/shared/__master', [
             'title' => $title,
+            'site_notice' => GlobalNotice::site(),
             'content' => $content,
             'css_style' => '',
             'meta_title' => e($metas['meta_title'] ?? 'Entre Amigos Rifa'),
@@ -40,6 +57,7 @@ abstract class SiteController extends Controller
             'meta_image_size' => $metas['meta_image_size'] ?? '',
             'meta_url' => $metas['meta_url'] ?? url()->current(),
             'viteAssets' => $viteAssets,
+            'bodyClass' => $bodyClass,
         ]);
     }
 

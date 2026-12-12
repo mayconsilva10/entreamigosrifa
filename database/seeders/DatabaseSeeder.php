@@ -43,7 +43,6 @@ class DatabaseSeeder extends Seeder
                 'draw_rules' => '<p>Sorteio pela Loteria Federal.</p>',
                 'number_price' => 5,
                 'total_numbers' => 100,
-                'numbers' => json_encode(Raffle::generateNumbers(100)),
                 'photos' => json_encode([]),
                 'status' => Raffle::STATUS_ACTIVE,
             ]

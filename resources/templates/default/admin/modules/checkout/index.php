@@ -16,8 +16,11 @@
       <div><dt>{{t:admin.checkout.summary.raffle}}</dt><dd>{{title_raffle}}</dd></div>
       <div><dt>{{t:admin.checkout.summary.numbers}}</dt><dd class="adm-num">{{qtd_numbers}}</dd></div>
       <div><dt>{{t:admin.checkout.summary.fee}}</dt><dd class="adm-num">× {{fee}}</dd></div>
+      {{fee_adjustment}}
+      {{coupon_line}}
       <div class="adm-checkout__total"><dt>{{t:admin.checkout.summary.total}}</dt><dd class="adm-num">{{total_pay}}</dd></div>
     </dl>
+    {{coupon}}
 
     <div class="adm-checkout__status" aria-live="polite">
       <span class="adm-hint">{{t:admin.checkout.state.label}}</span>

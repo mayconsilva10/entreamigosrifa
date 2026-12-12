@@ -10,7 +10,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * Configurações da conta: navegação lateral, Pix por tipo, conta bancária (tom-select), toggles e senha — sem jQuery.
+ * Configurações da conta: navegação lateral, Pix por tipo, toggles e senha — sem jQuery.
  */
 class SettingsTest extends TestCase
 {
@@ -84,28 +84,6 @@ class SettingsTest extends TestCase
         $this->assertSame('', $this->owner->refresh()->settingsArray()['payments']['pix']['type_key']);
     }
 
-    public function test_bank_account_is_saved_and_listed_in_searchable_select(): void
-    {
-        $this->actingAs($this->owner, 'admin')
-            ->post('/admin/customer/setPayments', [
-                'type_key' => 'email', 'pix_key' => 'dono@example.com',
-                'bank' => '260 - Nubank', 'type_account' => 'checkingAccount', 'holder' => 'Dono da Rifa',
-                'document' => '123.456.789-09', 'agency' => '0001', 'account' => '12345-6',
-            ])
-            ->assertRedirect();
-
-        $bank = $this->owner->refresh()->settingsArray()['payments']['bank'];
-        $this->assertSame('260 - Nubank', $bank['bank']);
-        $this->assertSame('checkingAccount', $bank['type_account']);
-        $this->assertSame('12345678909', $bank['document']);
-
-        $html = $this->actingAs($this->owner, 'admin')->get('/admin/customer/payment')->assertOk()->getContent();
-        $this->assertStringContainsString('x-data="bankSelect"', $html);
-        $this->assertStringContainsString('<option value="260 - Nubank" selected>', $html);
-        $this->assertStringContainsString('<option value="checkingAccount" selected>', $html);
-        $this->assertStringContainsString('<option value="email" selected>', $html);
-    }
-
     public function test_access_token_is_kept_when_hash_is_posted_back(): void
     {
         $settings = $this->owner->settingsArray();
@@ -163,7 +141,7 @@ class SettingsTest extends TestCase
     {
         $html = $this->actingAs($this->owner, 'admin')->get('/admin/customer/payment?lang=en')->assertOk()->getContent();
 
-        $this->assertStringContainsString('Bank account', $html);
+        $this->assertStringNotContainsString('Bank account', $html);
         $this->assertStringContainsString('Random key', $html);
         $this->assertStringContainsString('Settings sections', $html);
     }

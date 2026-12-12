@@ -132,6 +132,11 @@ class HomeController extends PanelController
         $title = $raffle ? e($raffle->title) : e(__('admin.dashboard.attention.pix_title'));
 
         [$tone, $icon, $text, $cta, $link] = match ($item['type']) {
+            'payment_issues' => [
+                'danger', 'bi-exclamation-triangle-fill',
+                trans_choice('admin.dashboard.attention.payment_issues', $item['count'], ['count' => $item['count']]),
+                __('admin.dashboard.attention.payment_issues_cta'), '/admin/sortition/'.$raffle->id.'/listSortition?tab=payments&payments=issues',
+            ],
             'pending' => [
                 'pending', 'bi-hourglass-split',
                 trans_choice('admin.dashboard.attention.pending', $item['count'], ['count' => $item['count'], 'amount' => Money::format($item['amount'], $item['currency'])]),

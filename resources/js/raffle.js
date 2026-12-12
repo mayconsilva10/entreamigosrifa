@@ -3,8 +3,15 @@
  *
  * Contrato com o servidor: window.__RAFFLE__ (SharedController::raffleData)
  *   { shareCode, price, currency, locale, i18n, total, status: "DRU...", mine: { reserved: [], paid: [] },
- *     customer: { id, name } | null, reservationMinutes,
- *     endpoints: { reserve, register, mercadoPago, finish, myNumbers } }
+ *     customer: { id, name, hasEmail } | null, reservationMinutes (prazo da reserva manual; null = sem expiração),
+ *     reservationExpiresAt (ISO do prazo da reserva já existente | null),
+ *     mode: 'pick' | 'random', allowRandom, minPerOrder, maxPerOrder (soma o que o colaborador já tem reservado),
+ *     requireEmail, showProgress,
+ *     endpoints: { reserve, reserveRandom, register, mercadoPago, pix, finish, myNumbers, mine } }
+ *   mode 'random': o carrinho guarda só a quantidade e o checkout chama reserveRandom (o servidor sorteia os números).
+ *   Reserva pode responder 422 needs_email: o checkout pede o e-mail (cadastro rápido) e tenta de novo.
+ *   pix != null: o dono tem um gateway conectado; o Pix é gerado na conta dele e a página acompanha o status (baixa automática).
+ *   POST pix pode responder 422 code document_required|document_invalid: o gateway pede o CPF (enviado em { document }).
  *
  * Textos: i18n vem de lang/{locale}/raffle_js.php. t('chave', {param}) e tc('chave', n, {param});
  * nos templates Alpine: $t(...) e $tc(...).
@@ -13,6 +20,7 @@
  * A reserva acontece em lote no checkout: Alpine.store('cart').reserve().
  * Componentes: raffleGrid (seletor de números) e raffleCheckout (barra fixa + drawer).
  */
+import './loading.js';
 import Alpine from 'alpinejs';
 import mask from '@alpinejs/mask';
 import collapse from '@alpinejs/collapse';
@@ -41,6 +49,33 @@ function tc(key, count, params = {}) {
 }
 
 const storageKey = raffle ? `raffle-cart:${raffle.shareCode}` : null;
+const randomMode = raffle?.mode === 'random';
+const minPerOrder = Math.max(1, Number(raffle?.minPerOrder) || 1);
+const maxPerOrder = Math.max(1, Number(raffle?.maxPerOrder) || 500);
+
+/** "30 minutos", "1 hora", "2 horas e 30 minutos" (prazo configurado da reserva). */
+function durationLabel(minutes) {
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    if (!hours) {
+        return tc('duration_minutes', rest);
+    }
+    return rest ? `${tc('duration_hours', hours)} ${t('and')} ${tc('duration_minutes', rest)}` : tc('duration_hours', hours);
+}
+
+/** Horário-limite da reserva: "14:30" hoje, "02/12 14:30" em outro dia. */
+function deadlineLabel(date) {
+    if (!date) {
+        return '';
+    }
+    const sameDay = date.toDateString() === new Date().toDateString();
+    const options = sameDay ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' };
+    try {
+        return new Intl.DateTimeFormat(locale, options).format(date);
+    } catch {
+        return date.toLocaleString();
+    }
+}
 
 const storage = {
     read() {
@@ -82,6 +117,16 @@ async function postJson(url, body) {
 }
 
 /** Rótulo padronizado igual a Raffle::label(): zeros à esquerda com o nº de dígitos do total. */
+async function getJson(url) {
+    const response = await fetch(url, {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    const data = await response.json().catch(() => ({}));
+
+    return { ok: response.ok, status: response.status, data };
+}
+
 const digits = String(raffle?.total ?? 0).length;
 const label = (number) => String(number).padStart(digits, '0');
 /** "01", "01 e 02", "01, 02 e 03" (conjunção traduzida). */
@@ -97,6 +142,10 @@ const moneyFormat = (() => {
     }
 })();
 const money = (value) => moneyFormat.format(Number(value) || 0);
+
+function validEmail(value) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value).trim());
+}
 
 function toast(message) {
     document.dispatchEvent(new CustomEvent('rf-toast', { detail: message }));
@@ -222,21 +271,43 @@ function checkPaymentConfirmed() {
 
 const cart = {
     numbers: [],
+    /** Modo random: quantidade pedida (o servidor escolhe os números na reserva). */
+    quantity: 0,
+    randomMode,
+    minPerOrder,
+    maxPerOrder,
     /** Um caractere por número (1-based): 'D' | 'R' | 'U'. Reativo: a grade se atualiza após reservas/conflitos. */
     status: raffle?.status ?? '',
     customer: raffle?.customer ?? null,
     myReserved: raffle?.mine.reserved ?? [],
+    /** Prazo real da reserva (ISO) vindo do servidor; null = sem expiração automática. */
+    expiresAt: raffle?.reservationExpiresAt ?? null,
     busy: false,
     lastResult: null,
 
     init() {
-        // Descarta da sessão números que deixaram de estar disponíveis desde a última visita
-        this.numbers = storage.read().filter((number) => this.statusOf(number) === 'D');
+        // Descarta da sessão números que deixaram de estar disponíveis (ou que passam do máximo) desde a última visita
+        this.numbers = randomMode ? [] : storage.read().filter((number) => this.statusOf(number) === 'D').slice(0, this.limit);
         storage.write(this.numbers);
     },
 
     get count() {
-        return this.numbers.length;
+        return randomMode ? this.quantity : this.numbers.length;
+    },
+
+    /** Quantos números este pedido ainda pode ter (o máximo soma o que o colaborador já reservou). */
+    get limit() {
+        return Math.max(0, maxPerOrder - this.myReserved.length);
+    },
+
+    /** Vagas que sobram no carrinho até o máximo. */
+    get room() {
+        return Math.max(0, this.limit - this.count);
+    },
+
+    /** Carrinho com números, mas abaixo do mínimo por reserva. */
+    get belowMin() {
+        return this.count > 0 && this.count < minPerOrder;
     },
 
     /** Estimativa local; o valor oficial vem do servidor na reserva. */
@@ -278,21 +349,41 @@ const cart = {
         if (this.has(number)) {
             this.remove(number);
         } else if (this.isAvailable(number)) {
+            if (this.room === 0) {
+                this.warnMax();
+                return;
+            }
             this.numbers.push(number);
             storage.write(this.numbers);
         }
     },
 
-    /** Adiciona vários números (ignora indisponíveis e repetidos). */
+    /** Adiciona vários números (ignora indisponíveis e repetidos; corta no máximo por reserva). Retorna os adicionados. */
     addMany(numbers) {
         const set = new Set(this.numbers);
+        const added = [];
         numbers.forEach((number) => {
-            if (this.isAvailable(number)) {
+            if (this.isAvailable(number) && !set.has(number) && set.size < this.limit) {
                 set.add(number);
+                added.push(number);
             }
         });
+        if (added.length < numbers.length && set.size >= this.limit) {
+            this.warnMax();
+        }
         this.numbers = [...set];
         storage.write(this.numbers);
+        return added;
+    },
+
+    /** Modo random: define a quantidade do pedido (até o máximo por reserva). */
+    setQuantity(amount) {
+        this.quantity = Math.min(Math.max(parseInt(amount, 10) || 0, 0), this.limit);
+    },
+
+    /** Toast do máximo: carrinho cheio ou máximo já atingido com as reservas anteriores. */
+    warnMax() {
+        toast(this.limit > 0 ? tc('max_reached', maxPerOrder, { max: maxPerOrder }) : tc('max_reserved', maxPerOrder, { max: maxPerOrder }));
     },
 
     remove(number) {
@@ -302,19 +393,21 @@ const cart = {
 
     clear() {
         this.numbers = [];
+        this.quantity = 0;
         storage.write(this.numbers);
     },
 
-    /** Identificação no checkout: telefone -> (se novo) nome. Retorna { ok, needsName, data }. */
-    async register(phone, name = '') {
-        const { ok, data } = await postJson(raffle.endpoints.register, {
-            phone,
-            username: name,
-            codeShare: raffle.shareCode,
-        });
+    /** Identificação no checkout: telefone -> (se novo) nome [+ e-mail quando a rifa exige]. Retorna { ok, needsName, data }. */
+    async register(phone, name = '', email = '') {
+        const body = { phone, username: name, codeShare: raffle.shareCode };
+        if (email) {
+            body.email = email;
+        }
+        const { ok, data } = await postJson(raffle.endpoints.register, body);
 
         if (ok) {
-            this.customer = data.customer;
+            // hasEmail desconhecido (undefined) para quem só informou o telefone: a reserva avisa com needs_email
+            this.customer = { ...data.customer, hasEmail: email ? true : undefined };
             if (data.csrf_token) {
                 document.querySelector('meta[name="csrf-token"]')?.setAttribute('content', data.csrf_token);
             }
@@ -323,25 +416,35 @@ const cart = {
         return { ok, needsName: Boolean(data.needs_name), data };
     },
 
-    /** Reserva em lote. Retorna { ok, needsRegister, data: { reserved, conflicts, total_pay, expires_at, pix_html } }. */
+    /**
+     * Reserva em lote (números escolhidos) ou por quantidade (modo random: o servidor sorteia).
+     * Retorna { ok, needsRegister, needsEmail, data: { reserved, conflicts, total_pay, expires_at, pix_html } }.
+     */
     async reserve() {
         if (this.busy || this.count === 0) {
-            return { ok: false, needsRegister: false, data: null };
+            return { ok: false, needsRegister: false, needsEmail: false, data: null };
         }
 
         this.busy = true;
         try {
-            const { ok, status, data } = await postJson(raffle.endpoints.reserve, { numbers: this.numbers });
+            const { ok, status, data } = randomMode
+                ? await postJson(raffle.endpoints.reserveRandom, { quantity: this.quantity })
+                : await postJson(raffle.endpoints.reserve, { numbers: this.numbers });
 
             if (ok) {
                 this.myReserved = data.my_reserved ?? this.myReserved;
+                this.expiresAt = data.expires_at ?? null;
                 this.lastResult = data;
                 this.markStatus([...data.reserved, ...data.conflicts], 'R');
-                this.numbers = this.numbers.filter((number) => !data.reserved.includes(number) && !data.conflicts.includes(number));
-                storage.write(this.numbers);
+                if (randomMode) {
+                    this.quantity = 0;
+                } else {
+                    this.numbers = this.numbers.filter((number) => !data.reserved.includes(number) && !data.conflicts.includes(number));
+                    storage.write(this.numbers);
+                }
             }
 
-            return { ok, needsRegister: status === 401, data };
+            return { ok, needsRegister: status === 401, needsEmail: status === 422 && Boolean(data.needs_email), data };
         } finally {
             this.busy = false;
         }
@@ -403,6 +506,8 @@ function raffleGrid() {
         label,
 
         init() {
+            this.mode = randomMode ? 'lucky' : 'pick';
+            this.setQty(this.qty);
             // Skeleton some quando a grade real já está montada; troca de faixa = fade/slide curto
             this.$nextTick(() => (this.ready = true));
             this.$watch('band', () => this.$nextTick(() => replay(this.$refs.grid, 'rf-swap')));
@@ -416,6 +521,34 @@ function raffleGrid() {
             return raffle?.total ?? 0;
         },
 
+        /** Menor pedido possível no painel: no modo random é o pedido inteiro (mínimo da rifa). */
+        get minQty() {
+            return randomMode ? minPerOrder : 1;
+        },
+
+        /** Maior quantidade que o painel aceita agora (livres x máximo por reserva). */
+        get cap() {
+            return Math.min(this.available, randomMode ? this.$store.cart.limit : this.$store.cart.room);
+        },
+
+        get canLucky() {
+            return this.cap >= this.minQty;
+        },
+
+        get luckyEmpty() {
+            if (this.available < this.minQty) {
+                return t('random_none');
+            }
+            return randomMode || this.$store.cart.count === 0
+                ? tc('max_reserved', maxPerOrder, { max: maxPerOrder })
+                : tc('max_reached', maxPerOrder, { max: maxPerOrder });
+        },
+
+        get luckyLabel() {
+            const total = this.price(this.qty);
+            return randomMode ? tc('random_set', this.qty, { total }) : tc('lucky_go', this.qty, { total });
+        },
+
         get counts() {
             return scanStatus(this.$store.cart.status, this.total).counts;
         },
@@ -425,14 +558,14 @@ function raffleGrid() {
             return scanStatus(this.$store.cart.status, this.total).bands;
         },
 
-        /** Livres que ainda podem ser sorteados (fora do carrinho). */
+        /** Livres que ainda podem ser sorteados (fora do carrinho; no modo random o carrinho não tem números). */
         get available() {
-            return Math.max(0, this.counts.D - this.$store.cart.count);
+            return Math.max(0, this.counts.D - this.$store.cart.numbers.length);
         },
 
-        /** Pacotes da Surpresinha que cabem no que ainda está livre. */
+        /** Pacotes da Surpresinha dentro do mínimo/máximo e do que ainda está livre. */
         get packs() {
-            return PACKS.filter((size) => size <= this.available);
+            return [...new Set([this.minQty, ...PACKS])].filter((size) => size >= this.minQty && size <= this.cap).sort((a, b) => a - b);
         },
 
         price(amount) {
@@ -440,8 +573,19 @@ function raffleGrid() {
         },
 
         setQty(value) {
-            const amount = parseInt(value, 10) || 1;
-            this.qty = Math.min(Math.max(amount, 1), Math.max(this.available, 1));
+            const amount = parseInt(value, 10) || this.minQty;
+            this.qty = Math.min(Math.max(amount, this.minQty), Math.max(this.cap, this.minQty));
+        },
+
+        /** Botão do painel: modo random guarda a quantidade no carrinho; modo pick sorteia números livres no cliente. */
+        takeLucky() {
+            if (!randomMode) {
+                this.addRandom(this.qty);
+                return;
+            }
+            this.$store.cart.setQuantity(this.qty);
+            haptic();
+            toast(tc('random_set_done', this.$store.cart.quantity));
         },
 
         /** Todos os livres da rifa (inclui os que já estão no carrinho, para poder desmarcar). */
@@ -609,8 +753,7 @@ function raffleGrid() {
         },
 
         addRandom(amount) {
-            const numbers = this.randomFree(amount);
-            this.$store.cart.addMany(numbers);
+            const numbers = this.$store.cart.addMany(this.randomFree(amount));
             this.animateAdded(numbers);
             this.setQty(this.qty); // mantém a quantidade dentro do que sobrou livre
             if (numbers.length) {
@@ -632,6 +775,12 @@ function raffleCheckout() {
         step: 'phone',
         phone: '',
         name: '',
+        email: '',
+        /** Passo do e-mail sem telefone conhecido nesta aba (sessão anterior): pede o telefone junto. */
+        emailNeedsPhone: false,
+        requireEmail: Boolean(raffle?.requireEmail),
+        /** O prazo da reserva acabou com o drawer aberto. */
+        reservationExpired: false,
         error: '',
         notice: '',
         loading: false,
@@ -641,9 +790,22 @@ function raffleCheckout() {
         urgent: false,
         timer: null,
         pixHtml: '',
+        mine: { reserved: [], paid: [], total_pay_label: '', pending_payment: null, unknownPhone: false },
         shownCount: 0,
         shownTotal: 0,
         mercadoPago: raffle?.endpoints.mercadoPago ?? null,
+        /** Pix na conta Mercado Pago do dono (baixa automática); null = Pix manual pela chave do dono. */
+        pixEndpoint: raffle?.endpoints.pix ?? null,
+        pix: { state: 'idle', code: '', qrImage: '', message: '', statusUrl: null },
+        pixDocument: '', // CPF pedido por alguns gateways (ex.: Asaas); só em memória, nunca salvo no navegador
+        pixPoll: null,
+        /** Contador regressivo do Pix (vencimento do QR Code no Mercado Pago). */
+        pixExpiresAt: null,
+        pixRemaining: '',
+        pixTimer: null,
+        paidNumbers: '',
+        /** Pagamento recebido com ocorrência (o dono resolve): texto mostrado no lugar da celebração. */
+        paidIssue: '',
         finishUrl: raffle?.endpoints.finish ?? '#',
         label,
 
@@ -653,6 +815,18 @@ function raffleCheckout() {
             this.shownTotal = this.totalValue;
             this.$watch('cart.count', (value) => this.tween('shownCount', value, this.$refs.count));
             this.$watch('totalValue', (value) => this.tween('shownTotal', value, this.$refs.total));
+            // Fora do passo de pagamento não há Pix a acompanhar; ao voltar, showPayment() gera/reaproveita e retoma
+            this.$watch('step', (step) => step !== 'pay' && this.stopPixPoll());
+            document.addEventListener('visibilitychange', () => this.onVisible());
+        },
+
+        /** De volta à aba: confere o Pix na hora (o pagamento costuma ser feito no app do banco, fora da página). */
+        onVisible() {
+            if (document.hidden || this.step !== 'pay' || !this.pixPoll) {
+                return;
+            }
+            this.pixTick();
+            this.checkPix();
         },
 
         /** Tween numérico (motion) + pulse no valor da barra; instantâneo em reduced-motion. */
@@ -700,11 +874,35 @@ function raffleCheckout() {
         },
 
         get canPay() {
-            return this.cart.count > 0 || this.cart.myReserved.length > 0;
+            return (this.cart.count > 0 && !this.cart.belowMin) || (this.cart.count === 0 && this.cart.myReserved.length > 0);
         },
 
         get payLabel() {
+            if (this.cart.belowMin) {
+                return tc('min_hint', minPerOrder, { min: minPerOrder });
+            }
             return this.canPay ? t('pay_label', { total: this.totalLabel }) : t('pick_at_least_one');
+        },
+
+        /** Lista de números escolhidos na barra (no modo random ainda não há números). */
+        get listable() {
+            return this.cart.count > 0 && !randomMode;
+        },
+
+        /** Prazo configurado da reserva ("30 minutos"); vazio = sem expiração automática. */
+        get holdLabel() {
+            const minutes = Number(raffle?.reservationMinutes) || 0;
+            return minutes > 0 ? durationLabel(minutes) : '';
+        },
+
+        /** Horário-limite da reserva atual. */
+        get deadline() {
+            return deadlineLabel(this.expiresAt);
+        },
+
+        /** "Meus números": horário-limite dos reservados (quando a rifa tem expiração). */
+        get mineDeadline() {
+            return this.mine.expires_at ? deadlineLabel(new Date(this.mine.expires_at)) : '';
         },
 
         /** Texto final (sem tween) anunciado pelo leitor de tela quando o carrinho muda. */
@@ -713,8 +911,8 @@ function raffleCheckout() {
             return count > 0 ? tc('live_summary', count, { total: this.totalLabel }) : '';
         },
 
-        get myNumbersUrl() {
-            return this.cart.customer ? `${raffle.endpoints.myNumbers}/${this.cart.customer.id}` : null;
+        get mineCount() {
+            return this.mine.reserved.length + this.mine.paid.length;
         },
 
         get payTotalLabel() {
@@ -725,19 +923,31 @@ function raffleCheckout() {
             return [...this.cart.myReserved].sort((a, b) => a - b).map(label).join(', ');
         },
 
-        /** Abre o checkout; mode 'lookup' só identifica e leva para "meus números". */
+        /** "Meus números": há um Pix gerado esperando pagamento (o botão volta a ele, sem cobrar de novo). */
+        get minePendingPix() {
+            return this.mine.pending_payment?.method === 'pix';
+        },
+
+        /** "Meus números": pagamento com cartão em análise; outro pagamento agora poderia cobrar em dobro. */
+        get mineInReview() {
+            return this.mine.pending_payment?.in_review === true;
+        },
+
+        /** Abre o checkout; mode 'lookup' identifica pelo telefone e mostra "meus números" no próprio drawer. */
         start(mode = 'pay') {
             this.mode = mode;
             this.error = '';
             this.notice = '';
-            if (mode === 'lookup' && this.myNumbersUrl) {
-                window.location.href = this.myNumbersUrl;
+            this.open = true;
+            if (mode === 'lookup') {
+                this.cart.customer ? this.loadMine() : this.askPhone();
                 return;
             }
-            this.open = true;
             if (!this.cart.customer) {
                 this.step = 'phone';
                 this.focus('rf-phone');
+            } else if (this.cart.count > 0 && this.requireEmail && this.cart.customer.hasEmail === false) {
+                this.askEmail();
             } else if (this.cart.count > 0) {
                 this.reserve();
             } else {
@@ -764,20 +974,30 @@ function raffleCheckout() {
                 this.error = t('ask_name');
                 return;
             }
+            // Cadastro novo numa rifa que exige e-mail: o e-mail vai junto com o nome
+            const withEmail = this.step === 'name' && this.requireEmail && this.mode !== 'lookup';
+            if (withEmail && !validEmail(this.email)) {
+                this.error = t('invalid_email');
+                return;
+            }
             this.loading = true;
             try {
-                const { ok, needsName, data } = await this.cart.register(this.phone, this.step === 'name' ? this.name : '');
+                const { ok, needsName, data } = await this.cart.register(this.phone, this.step === 'name' ? this.name : '', withEmail ? this.email.trim() : '');
                 if (ok) {
                     if (this.mode === 'lookup') {
-                        window.location.href = this.myNumbersUrl;
+                        await this.loadMine();
                         return;
                     }
                     await (this.cart.count > 0 ? this.reserve() : this.showPayment(null));
+                } else if (needsName && this.mode === 'lookup') {
+                    // Telefone sem cadastro: não há números a mostrar (nada de pedir nome só para consultar)
+                    this.mine = { reserved: [], paid: [], total_pay_label: '', pending_payment: null, unknownPhone: true };
+                    this.step = 'mine';
                 } else if (needsName) {
                     this.step = 'name';
                     this.focus('rf-name');
                 } else {
-                    this.error = data.message ?? t('generic_error');
+                    this.error = data.errors?.email?.[0] ?? data.message ?? t('generic_error');
                 }
             } catch {
                 this.error = t('offline');
@@ -786,15 +1006,108 @@ function raffleCheckout() {
             }
         },
 
+        /** A rifa exige e-mail e o colaborador ainda não tem: pede antes de reservar. */
+        askEmail() {
+            this.error = '';
+            this.emailNeedsPhone = this.phone.replace(/\D/g, '').length < 10;
+            this.step = 'email';
+            this.focus(this.emailNeedsPhone ? 'rf-email-phone' : 'rf-email');
+        },
+
+        /** Grava o e-mail pelo cadastro rápido e tenta reservar de novo. */
+        async submitEmail() {
+            this.error = '';
+            if (this.phone.replace(/\D/g, '').length < 10) {
+                this.error = t('invalid_phone');
+                return;
+            }
+            if (!validEmail(this.email)) {
+                this.error = t('invalid_email');
+                return;
+            }
+            this.loading = true;
+            try {
+                const { ok, needsName, data } = await this.cart.register(this.phone, this.name, this.email.trim());
+                if (ok) {
+                    await this.reserve();
+                } else if (needsName) {
+                    this.step = 'name';
+                    this.focus('rf-name');
+                } else {
+                    this.error = data.errors?.email?.[0] ?? data.message ?? t('generic_error');
+                }
+            } catch {
+                this.error = t('offline');
+            } finally {
+                this.loading = false;
+            }
+        },
+
+        askPhone() {
+            this.step = 'phone';
+            this.name = '';
+            this.focus('rf-phone');
+        },
+
+        /** Busca os números (pagos e reservados) do colaborador logado nesta rifa. */
+        async loadMine() {
+            this.step = 'loading';
+            this.error = '';
+            try {
+                const { ok, status, data } = await getJson(raffle.endpoints.mine);
+                if (status === 401) {
+                    this.cart.customer = null;
+                    this.askPhone();
+                    return;
+                }
+                if (!ok) {
+                    this.step = 'error';
+                    this.error = data?.message ?? t('generic_error');
+                    return;
+                }
+                this.cart.customer = { ...data.customer, hasEmail: this.cart.customer?.hasEmail };
+                this.cart.myReserved = data.reserved;
+                this.cart.expiresAt = data.expires_at ?? null;
+                if (data.pix_html) {
+                    this.pixHtml = data.pix_html;
+                }
+                this.mine = { ...data, unknownPhone: false };
+                this.step = 'mine';
+            } catch {
+                this.step = 'error';
+                this.error = t('offline');
+            }
+        },
+
+        /** Da consulta para o pagamento dos números ainda reservados. */
+        payReserved() {
+            this.mode = 'pay';
+            this.showPayment({ total_pay_label: this.mine.total_pay_label });
+        },
+
+        /** Consulta com outro telefone. */
+        switchPhone() {
+            this.phone = '';
+            this.error = '';
+            this.askPhone();
+        },
+
         async reserve() {
             this.step = 'reserving';
             this.error = '';
             try {
-                const { ok, needsRegister, data } = await this.cart.reserve();
+                const { ok, needsRegister, needsEmail, data } = await this.cart.reserve();
                 if (needsRegister) {
                     this.cart.customer = null;
                     this.step = 'phone';
                     this.focus('rf-phone');
+                    return;
+                }
+                if (needsEmail) {
+                    if (this.cart.customer) {
+                        this.cart.customer.hasEmail = false;
+                    }
+                    this.askEmail();
                     return;
                 }
                 if (!ok) {
@@ -816,6 +1129,9 @@ function raffleCheckout() {
                     this.error = t('none_reserved');
                     return;
                 }
+                if (randomMode && data.reserved.length) {
+                    toast(tc('random_reserved', data.reserved.length, { numbers: listLabel(data.reserved) }));
+                }
                 this.showPayment(data);
             } catch {
                 this.step = 'error';
@@ -829,13 +1145,177 @@ function raffleCheckout() {
             if (data?.pix_html) {
                 this.pixHtml = data.pix_html;
             }
-            this.expiresAt = data?.expires_at ? new Date(data.expires_at) : null;
+            // Prazo real da reserva: o da resposta ou o que o servidor mandou com a página / "meus números"
+            const expiresAt = data?.expires_at ?? this.cart.expiresAt;
+            this.expiresAt = expiresAt ? new Date(expiresAt) : null;
+            this.reservationExpired = false;
             this.step = 'pay';
+            this.startTimer();
+            if (this.pixEndpoint && this.cart.myReserved.length) {
+                this.loadPix();
+            }
+        },
+
+        startTimer() {
             clearInterval(this.timer);
             this.tick();
             if (this.expiresAt) {
                 this.timer = setInterval(() => this.tick(), 1000);
             }
+        },
+
+        /** Gera (ou reaproveita, no servidor) o Pix dos números reservados e passa a acompanhar o status. */
+        async loadPix() {
+            this.stopPixPoll();
+            this.pix = { state: 'loading', code: '', qrImage: '', message: '', statusUrl: null };
+            try {
+                const body = this.pixDocument ? { document: this.pixDocument } : {};
+                const { ok, status, data } = await postJson(this.pixEndpoint, body);
+                if (status === 401) {
+                    this.cart.customer = null;
+                    this.askPhone();
+                    return;
+                }
+                // O gateway do dono pede o CPF do comprador para gerar o Pix
+                if (status === 422 && ['document_required', 'document_invalid'].includes(data?.code)) {
+                    this.pix = { ...this.pix, state: 'document', message: data.code === 'document_invalid' ? data.message : '' };
+                    return;
+                }
+                if (!ok || !data.qr_code) {
+                    // 409 checkout_in_review: cartão em análise nesta rifa; gerar Pix de novo não adianta
+                    this.pix = { ...this.pix, state: 'error', message: data?.message ?? t('pix_failed'), inReview: data?.code === 'checkout_in_review' };
+                    return;
+                }
+                if (this.step !== 'pay') {
+                    return; // saiu do pagamento enquanto o Pix era gerado: nada a acompanhar
+                }
+                this.pix = { state: 'ready', code: data.qr_code, qrImage: data.qr_code_base64, message: '', statusUrl: data.status_url };
+                if (data.total_pay_label) {
+                    this.result = { ...(this.result ?? {}), total_pay_label: data.total_pay_label };
+                }
+                if (data.expires_at && !this.expiresAt) {
+                    this.expiresAt = new Date(data.expires_at);
+                    this.startTimer();
+                }
+                this.startPixTimer(data.expires_at);
+                this.pixPoll = setInterval(() => this.checkPix(), 5000);
+            } catch {
+                this.pix = { ...this.pix, state: 'error', message: t('offline') };
+            }
+        },
+
+        /** Envia o CPF pedido pelo gateway e gera o Pix. */
+        submitPixDocument() {
+            if (this.pixDocument.replace(/\D/g, '').length !== 11) {
+                this.pix = { ...this.pix, state: 'document', message: t('pix_document_invalid') };
+                return;
+            }
+            this.loadPix();
+        },
+
+        stopPixPoll() {
+            clearInterval(this.pixPoll);
+            this.pixPoll = null;
+            clearInterval(this.pixTimer);
+            this.pixTimer = null;
+        },
+
+        startPixTimer(expiresAt) {
+            clearInterval(this.pixTimer);
+            this.pixExpiresAt = expiresAt ? new Date(expiresAt) : null;
+            this.pixTick();
+            if (this.pixExpiresAt) {
+                this.pixTimer = setInterval(() => this.pixTick(), 1000);
+            }
+        },
+
+        /**
+         * Atualiza o "vence em mm:ss". No vencimento mostra "Pix expirado" com o botão de gerar outro,
+         * mas continua consultando: um Pix pago no último segundo ainda é confirmado aqui.
+         */
+        pixTick() {
+            if (!this.pixExpiresAt) {
+                this.pixRemaining = '';
+                return;
+            }
+            const seconds = Math.max(0, Math.floor((this.pixExpiresAt - Date.now()) / 1000));
+            this.pixRemaining = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+            if (seconds === 0) {
+                clearInterval(this.pixTimer);
+                this.pixTimer = null;
+                if (this.pix.state === 'ready') {
+                    this.pix = { ...this.pix, state: 'expired', message: t('pix_expired') };
+                }
+            }
+        },
+
+        /** Polling do status (o servidor consulta o Mercado Pago no máximo a cada 15 s; o webhook costuma chegar antes). */
+        async checkPix() {
+            if (!this.pix.statusUrl || document.hidden) {
+                return;
+            }
+            const statusUrl = this.pix.statusUrl;
+            try {
+                const { ok, data } = await getJson(statusUrl);
+                if (!ok) {
+                    return;
+                }
+                if (!this.pixPoll || statusUrl !== this.pix.statusUrl) {
+                    return; // o colaborador saiu do pagamento ou gerou outro Pix enquanto a consulta estava no ar
+                }
+                if (data.status === 'approved') {
+                    this.onPixPaid(data);
+                } else if (data.status === 'pending') {
+                    if (data.expires_at && new Date(data.expires_at).getTime() !== this.pixExpiresAt?.getTime()) {
+                        this.startPixTimer(data.expires_at);
+                    }
+                } else if (['expired', 'rejected', 'superseded', 'refunded'].includes(data.status)) {
+                    this.onPixClosed(data);
+                }
+            } catch {
+                // sem conexão: tenta de novo no próximo ciclo
+            }
+        },
+
+        /** Pix que não vale mais (vencido, recusado, substituído por outro ou estornado): o colaborador gera um novo. */
+        onPixClosed(data) {
+            this.stopPixPoll();
+            this.syncMine(data);
+            this.pixRemaining = '';
+            this.pix = { ...this.pix, state: data.status, message: data.issue_message ?? t(`pix_${data.status}`) };
+        },
+
+        /** Grade e "meus números" a partir da resposta do servidor (estorno libera números; aprovação os marca como pagos). */
+        syncMine(data) {
+            const before = raffle.mine.paid ?? [];
+            const newlyPaid = data.paid.filter((number) => !before.includes(number));
+            const released = before.filter((number) => !data.paid.includes(number) && !data.reserved.includes(number));
+            raffle.mine.paid = data.paid;
+            this.cart.myReserved = data.reserved;
+            this.cart.markStatus(newlyPaid, 'U');
+            this.cart.markStatus(released, 'D');
+            rememberPaid(this.cart.customer);
+            return newlyPaid;
+        },
+
+        onPixPaid(data) {
+            this.stopPixPoll();
+            const newlyPaid = this.syncMine(data);
+            const confirmed = data.confirmed?.length ? data.confirmed : newlyPaid;
+            clearInterval(this.timer);
+            this.remaining = '';
+            this.pixRemaining = '';
+            this.paidNumbers = listLabel(confirmed);
+            this.paidIssue = data.issue_message ?? '';
+            this.pix = { ...this.pix, state: 'paid' };
+            this.open = true;
+            this.step = 'paid';
+            if (this.paidIssue) {
+                toast(this.paidIssue);
+                return;
+            }
+            toast(t('payment_confirmed', { numbers: this.paidNumbers, date: raffle.drawDate }));
+            celebrate();
         },
 
         tick() {
@@ -849,7 +1329,70 @@ function raffleCheckout() {
             this.urgent = seconds <= 120;
             if (seconds === 0) {
                 clearInterval(this.timer);
+                // Prazo da reserva acabou: os números voltam ao sorteio na próxima liberação (a cada 5 min)
+                if (raffle?.reservationMinutes) {
+                    this.remaining = '';
+                    this.reservationExpired = true;
+                }
             }
+        },
+    };
+}
+
+/** "agora", "há 5 minutos", "há 2 horas", "há 3 dias" no idioma da página. */
+const relativeTime = (() => {
+    let format;
+    try {
+        format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+    } catch {
+        format = new Intl.RelativeTimeFormat('pt-BR', { numeric: 'auto' });
+    }
+
+    return (isoDate) => {
+        const minutes = Math.round((Date.now() - new Date(isoDate).getTime()) / 60000);
+        if (!Number.isFinite(minutes) || minutes < 1) {
+            return format.format(0, 'second');
+        }
+        if (minutes < 60) {
+            return format.format(-minutes, 'minute');
+        }
+        const hours = Math.round(minutes / 60);
+
+        return hours < 24 ? format.format(-hours, 'hour') : format.format(-Math.round(hours / 24), 'day');
+    };
+})();
+
+/**
+ * Avisos "Maria comprou o nº 036" sobre a foto do prêmio (opção show_purchase_alerts do dono).
+ * Só compras pagas reais vindas do servidor; passa uma vez por elas (da mais antiga para a mais nova),
+ * com no máximo 2 avisos visíveis, e para. Nada é inventado nem repetido.
+ */
+function rafflePurchaseAlerts() {
+    const purchases = [...(raffle?.purchaseAlerts ?? [])].reverse();
+    const visibleMax = 2;
+    const firstDelay = 1200;
+    const interval = 3500;
+
+    return {
+        alerts: [],
+        timers: [],
+        init() {
+            if (purchases.length === 0) {
+                return;
+            }
+            purchases.forEach((purchase, index) => {
+                this.timers.push(setTimeout(() => this.push(purchase, index), firstDelay + index * interval));
+            });
+            this.timers.push(setTimeout(() => (this.alerts = []), firstDelay + purchases.length * interval + 2500));
+        },
+        destroy() {
+            this.timers.forEach(clearTimeout);
+        },
+        push(purchase, index) {
+            const text = purchase.count === 1
+                ? t('purchase_one', { name: purchase.name, number: label(purchase.number) })
+                : tc('purchase_many', purchase.count, { name: purchase.name });
+            this.alerts = [...this.alerts, { id: index, text, ago: relativeTime(purchase.paidAt) }].slice(-visibleMax);
         },
     };
 }
@@ -946,5 +1489,6 @@ Alpine.store('cart', cart);
 Alpine.data('raffleGrid', raffleGrid);
 Alpine.data('raffleCheckout', raffleCheckout);
 Alpine.data('raffleToast', raffleToast);
+Alpine.data('rafflePurchaseAlerts', rafflePurchaseAlerts);
 Alpine.start();
 checkPaymentConfirmed();

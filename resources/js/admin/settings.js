@@ -3,7 +3,6 @@
  *
  *  - x-data="pixKey" data-type="random|email|phone|document"  máscara da chave Pix conforme o tipo
  *  - x-data="passwordForm"                                    medidor de força, mostrar/ocultar e conferência da senha
- *  - <select x-data="bankSelect">                             banco pesquisável (tom-select, import dinâmico)
  */
 
 const digits = (value) => String(value ?? '').replace(/\D/g, '');
@@ -88,30 +87,6 @@ export function passwordForm({ t }) {
                 event.stopImmediatePropagation();
                 this.$store.toast.error(t('password_mismatch'));
                 this.$el.querySelector('#confir_new_pass')?.focus();
-            }
-        },
-    });
-}
-
-export function bankSelect({ t }) {
-    return () => ({
-        async init() {
-            const el = this.$el;
-            try {
-                const [{ default: TomSelect }] = await Promise.all([import('tom-select/base'), import('tom-select/dist/css/tom-select.css')]);
-                // eslint-disable-next-line no-new
-                new TomSelect(el, {
-                    create: false,
-                    maxOptions: null,
-                    allowEmptyOption: true,
-                    placeholder: el.dataset.placeholder || '',
-                    searchField: ['text'],
-                    render: {
-                        no_results: () => `<div class="no-results">${t('bank_no_results')}</div>`,
-                    },
-                });
-            } catch {
-                /* sem tom-select: o <select> nativo continua funcionando */
             }
         },
     });

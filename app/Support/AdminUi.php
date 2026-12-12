@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Models\NumberPayment;
 use App\Models\Raffle;
 use Illuminate\Support\Carbon;
 
@@ -10,7 +11,7 @@ use Illuminate\Support\Carbon;
  *
  * Tons (tokens em resources/css/admin.css): paid, pending, expired, winner, available, danger, neutral.
  * Status de bilhete: paid | pending | expired | winner | available.
- * Status de rifa: active | awaiting | finished | drawn.
+ * Status de rifa: active | awaiting | finished | drawn | suspended.
  * Nunca só cor: todo badge leva ícone + texto.
  */
 final class AdminUi
@@ -23,11 +24,16 @@ final class AdminUi
         'expired' => ['tone' => 'expired', 'icon' => 'bi-clock-history'],
         'winner' => ['tone' => 'winner', 'icon' => 'bi-trophy-fill'],
         'available' => ['tone' => 'available', 'icon' => 'bi-circle'],
+        // Pagamentos Mercado Pago dos números (approved → paid, pending, expired)
+        'rejected' => ['tone' => 'danger', 'icon' => 'bi-x-circle-fill'],
+        'superseded' => ['tone' => 'neutral', 'icon' => 'bi-arrow-repeat'],
+        'refunded' => ['tone' => 'danger', 'icon' => 'bi-arrow-counterclockwise'],
         // Rifas
         'active' => ['tone' => 'paid', 'icon' => 'bi-broadcast'],
         'awaiting' => ['tone' => 'pending', 'icon' => 'bi-hourglass-split'],
         'finished' => ['tone' => 'expired', 'icon' => 'bi-flag-fill'],
         'drawn' => ['tone' => 'winner', 'icon' => 'bi-trophy-fill'],
+        'suspended' => ['tone' => 'danger', 'icon' => 'bi-pause-circle-fill'],
     ];
 
     private const FALLBACK = ['tone' => 'neutral', 'icon' => 'bi-question-circle'];
@@ -94,6 +100,26 @@ final class AdminUi
             Raffle::STATUS_AWAITING_PAYMENT => 'awaiting',
             Raffle::STATUS_ACTIVE => 'active',
             Raffle::STATUS_FINISHED => $hasWinners ? 'drawn' : 'finished',
+            default => 'unknown',
+        };
+    }
+
+    /** Badge da rifa: "suspended" quando a gestão suspendeu, senão o status (raffleStatus). */
+    public static function raffleBadgeKey(Raffle $raffle): string
+    {
+        return $raffle->isSuspended() ? 'suspended' : self::raffleStatus((int) $raffle->status, $raffle->winnersList() !== []);
+    }
+
+    /** Status do pagamento de números (NumberPayment::STATUS_*) → chave de badge. */
+    public static function paymentStatus(string $status): string
+    {
+        return match ($status) {
+            NumberPayment::STATUS_APPROVED => 'paid',
+            NumberPayment::STATUS_PENDING => 'pending',
+            NumberPayment::STATUS_EXPIRED => 'expired',
+            NumberPayment::STATUS_REJECTED => 'rejected',
+            NumberPayment::STATUS_SUPERSEDED => 'superseded',
+            NumberPayment::STATUS_REFUNDED => 'refunded',
             default => 'unknown',
         };
     }

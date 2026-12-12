@@ -62,6 +62,15 @@ class Money
         return [$decimal, $thousands];
     }
 
+    /** Porcentagem no formato do idioma, sem zeros à direita: 5 → "5%", 2.5 → "2,5%". */
+    public static function percent(float $value, ?string $locale = null): string
+    {
+        [$decimal, $thousands] = self::separators($locale);
+        $number = rtrim(rtrim(number_format($value, 2, $decimal, $thousands), '0'), $decimal);
+
+        return $number.'%';
+    }
+
     /**
      * Valor digitado/mascarado → número, aceitando os formatos dos dois idiomas:
      * "R$ 1.234,56", "1,234.56", "$1234.56", "10,5", "10". Com os dois separadores, o último é o decimal;

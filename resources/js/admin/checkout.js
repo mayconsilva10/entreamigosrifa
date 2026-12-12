@@ -2,7 +2,8 @@
  * Pagamento da liberação da rifa (/admin/{id}/checkout).
  *
  * Dados: <script id="adm-checkout-data">{ statusUrl, expiresAt, poll }</script>.
- * Estados: pending → paid (redireciona para Minhas Rifas) | expired (Pix venceu: recarregar gera outro).
+ * Estados: pending → paid (redireciona para Minhas Rifas) | expired (Pix venceu: recarregar gera outro)
+ *          | suspended (423: rifa suspensa pela gestão; mostra o aviso e redireciona).
  * Polling leve: a cada 10 s por até 15 min, só com a aba visível; o botão "Já paguei, verificar" consulta na hora.
  */
 
@@ -64,8 +65,20 @@ export default function releaseCheckout({ t }) {
             }, POLL_MS);
         },
 
+        /** 423: a gestão suspendeu a rifa — para o polling, mostra o aviso do servidor e volta para Minhas Rifas. */
+        suspend(body) {
+            this.state = 'suspended';
+            this.polling = false;
+            clearTimeout(this._timer);
+            this.$store.toast.error(body.message || t('error_generic'));
+            if (body.redirect) {
+                window.appLoading?.navigate();
+                setTimeout(() => window.location.assign(body.redirect), 1200);
+            }
+        },
+
         async verify(manual) {
-            if (this.checking || this.state === 'paid') {
+            if (this.checking || this.state === 'paid' || this.state === 'suspended') {
                 return;
             }
             if (this.isExpired()) {
@@ -75,8 +88,12 @@ export default function releaseCheckout({ t }) {
             }
             this.checking = manual;
             try {
-                const response = await fetch(this.data.statusUrl, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+                const response = await fetch(this.data.statusUrl, { headers: { Accept: 'application/json' }, credentials: 'same-origin', background: !manual });
                 const body = await response.json().catch(() => ({}));
+                if (response.status === 423 && body.status === 'suspended') {
+                    this.suspend(body);
+                    return;
+                }
                 if (!response.ok) {
                     throw new Error(String(response.status));
                 }
@@ -86,6 +103,7 @@ export default function releaseCheckout({ t }) {
                     clearTimeout(this._timer);
                     this.$store.toast.success(body.message || t('checkout_paid'));
                     if (body.redirect) {
+                        window.appLoading?.navigate();
                         setTimeout(() => window.location.assign(body.redirect), 1200);
                     }
                 } else if (manual) {

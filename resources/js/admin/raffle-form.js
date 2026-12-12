@@ -2,12 +2,18 @@
  * Formulário de criação/edição de rifa (/admin/sortition/create | /{id}/edit).
  *
  * Dados: <script type="application/json" id="adm-raffle-form-data">
- *   { editing, locked, showFee, fee, currency, decimal, thousands, maxKb, hasErrors, photos: [{ key, url }], deleteUrl }
- * - Resumo ao vivo: quantidade × preço = potencial; custo de liberação = quantidade × tarifa.
+ *   { editing, locked, showFee, fee, feeMinimum, feeCapPercent, feeCurrency, currency, decimal, thousands, maxKb, hasErrors, photos: [{ key, url }], deleteUrl,
+ *     modeLocked, mercadoPago, settings: { selection_mode, allow_random, min_per_order, max_per_order, reservation_minutes, require_email,
+ *     show_progress, show_participants, show_ranking }, expirationOptions: [null|minutos], maxNumbersPerOrder }
+ * - Resumo ao vivo: quantidade × preço = potencial; custo de liberação = quantidade × tarifa, com teto (% do potencial) e mínimo.
  * - Preço com $money (@alpinejs/mask) nos separadores do idioma; o servidor aceita os dois formatos (Money::parse).
  * - Fotos: arrastar/soltar ou escolher; prévia local; arquivos acima do limite são recusados antes do envio.
  *   Fotos já salvas são removidas com confirmação (fetch → deleteImageSortition, JSON).
+ * - Modelo (card 4): mode 'pick'|'random' (travado com números reservados/vendidos), allowRandom só no modo pick.
+ *   Configurações avançadas fechadas por padrão; abrem sozinhas se um campo delas voltou com erro.
+ *   Limites: min ≥ 1 e ≤ total; max vazio = sem limite, senão entre min e total (o servidor valida as mesmas regras).
  */
+import { releaseFee } from './release-fee.js';
 
 const PRESETS = [100, 500, 1000, 10000];
 const DAY = 86_400_000;
@@ -56,6 +62,9 @@ export default function raffleForm({ t, locale }) {
             }
         })();
         const moneyFormat = new Intl.NumberFormat(locale, { style: 'currency', currency: data.currency || 'BRL' });
+        const feeCurrency = data.feeCurrency || 'BRL';
+        const feeFormat = new Intl.NumberFormat(locale, { style: 'currency', currency: feeCurrency });
+        const percentFormat = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
         let seq = 0;
 
         return {
@@ -63,6 +72,8 @@ export default function raffleForm({ t, locale }) {
             locked: Boolean(data.locked),
             showFee: Boolean(data.showFee),
             fee: Number(data.fee) || 0,
+            feeMinimum: Number(data.feeMinimum) || 0,
+            feeCapPercent: Number(data.feeCapPercent) || 0,
             decimal: data.decimal || ',',
             thousands: data.thousands || '.',
             maxKb: Number(data.maxKb) || 5120,
@@ -76,6 +87,13 @@ export default function raffleForm({ t, locale }) {
             busy: false,
             submitting: false,
             summaryOpen: false,
+            modeLocked: Boolean(data.modeLocked),
+            mercadoPago: Boolean(data.mercadoPago),
+            mode: data.settings?.selection_mode === 'random' ? 'random' : 'pick',
+            allowRandom: data.settings?.allow_random !== false,
+            advancedOpen: false,
+            min: 1,
+            max: '',
 
             init() {
                 // Valores iniciais vêm do HTML (old() do servidor ou dados da rifa).
@@ -83,6 +101,11 @@ export default function raffleForm({ t, locale }) {
                 this.total = Number(this.$el.querySelector('#generated_numbers')?.value) || '';
                 this.price = this.$el.querySelector('#price')?.value ?? '';
                 this.drawDate = this.$el.querySelector('#date_sortition')?.value ?? '';
+                this.mode = this.$el.querySelector('input[name="selection_mode"]:checked')?.value === 'random' ? 'random' : 'pick';
+                this.allowRandom = Boolean(this.$el.querySelector('#allow_random')?.checked);
+                this.min = Number(this.$el.querySelector('#min_per_order')?.value) || 1;
+                this.max = this.$el.querySelector('#max_per_order')?.value ?? '';
+                this.advancedOpen = Boolean(this.$refs.advanced?.querySelector('[aria-invalid="true"]'));
                 if (data.hasErrors) {
                     requestAnimationFrame(() => this.$el.querySelector('[aria-invalid="true"]')?.focus());
                 }
@@ -97,6 +120,9 @@ export default function raffleForm({ t, locale }) {
             money(value) {
                 return moneyFormat.format(Number(value) || 0);
             },
+            feeMoney(value) {
+                return feeFormat.format(Number(value) || 0);
+            },
 
             get totalInt() {
                 return Math.max(0, Math.floor(Number(this.total) || 0));
@@ -107,8 +133,53 @@ export default function raffleForm({ t, locale }) {
             get potential() {
                 return Math.round(this.totalInt * this.priceValue * 100) / 100;
             },
+            /** Mesma regra de PlatformSetting::releaseFee() (release-fee.js): números × tarifa, com teto (só na moeda da tarifa) e mínimo. */
             get releaseCost() {
-                return Math.round(this.totalInt * this.fee * 100) / 100;
+                const rule = { fee: this.fee, feeMinimum: this.feeMinimum, feeCapPercent: this.feeCapPercent, feeCurrency };
+                return releaseFee(rule, this.totalInt, this.priceValue, data.currency || 'BRL');
+            },
+            get capApplies() {
+                return this.feeCapPercent > 0 && (data.currency || 'BRL') === feeCurrency;
+            },
+            get feeRulesHint() {
+                const minimum = this.feeMoney(this.feeMinimum);
+                const percent = `${percentFormat.format(this.feeCapPercent)}%`;
+                if (this.feeMinimum > 0) {
+                    return this.capApplies ? t('form_summary_fee_rules', { minimum, percent }) : t('form_summary_fee_minimum', { minimum });
+                }
+                return this.capApplies ? t('form_summary_fee_cap', { percent }) : '';
+            },
+            get minInt() {
+                return Math.max(1, Math.floor(Number(this.min) || 1));
+            },
+            get maxInt() {
+                const value = Math.floor(Number(this.max));
+                return this.max === '' || this.max === null || !(value > 0) ? null : value;
+            },
+            /** "1–20" com máximo, "A partir de 5" só com mínimo; vazio quando não há limite. */
+            get limitLabel() {
+                if (this.maxInt !== null) {
+                    return t('form_summary_limit_range', { min: this.int(this.minInt), max: this.int(this.maxInt) });
+                }
+                return this.minInt > 1 ? t('form_summary_limit_min', { min: this.int(this.minInt) }) : '';
+            },
+            /** Mínimo entre 1 e o total; máximo (se houver) entre o mínimo e o total. */
+            clampLimits() {
+                const total = this.totalInt;
+                let min = this.minInt;
+                if (total > 0) {
+                    min = Math.min(min, total);
+                }
+                this.min = min;
+                if (this.maxInt === null) {
+                    this.max = '';
+                    return;
+                }
+                let max = Math.max(this.maxInt, min);
+                if (total > 0) {
+                    max = Math.min(max, total);
+                }
+                this.max = String(max);
             },
             get drawLabel() {
                 if (!this.drawDate) {

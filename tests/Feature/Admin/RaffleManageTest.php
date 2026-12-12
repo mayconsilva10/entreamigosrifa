@@ -4,6 +4,7 @@ namespace Tests\Feature\Admin;
 
 use App\Models\Customer;
 use App\Models\Raffle;
+use App\Models\RaffleNumber;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
@@ -61,12 +62,17 @@ class RaffleManageTest extends TestCase
     /** @return array<int, string> número => situação */
     private function situations(): array
     {
-        $map = [];
-        foreach ($this->raffle->fresh()->numbersList() as $number) {
+        $map = array_fill(1, (int) $this->raffle->total_numbers, Raffle::AVAILABLE);
+        foreach ($this->raffle->takenNumbers()->get() as $number) {
             $map[$number->number] = $number->situation;
         }
 
         return $map;
+    }
+
+    private function numberOf(int $number): ?RaffleNumber
+    {
+        return $this->raffle->takenNumbers()->where('number', $number)->first();
     }
 
     private function postJson_(string $url, array $data, ?Customer $as = null)
@@ -180,12 +186,12 @@ class RaffleManageTest extends TestCase
             ->assertOk()
             ->assertJson(['status' => 'success', 'changed' => 2]);
 
-        $numbers = collect($this->raffle->fresh()->numbersList())->keyBy('number');
-        $this->assertSame(Raffle::AVAILABLE, $numbers[1]->situation);
-        $this->assertNull($numbers[1]->customer_id);
-        $this->assertNull($numbers[2]->customer_id);
-        $this->assertSame(Raffle::UNAVAILABLE, $numbers[3]->situation);
-        $this->assertSame(Raffle::RESERVED, $numbers[10]->situation);
+        $situations = $this->situations();
+        $this->assertSame(Raffle::AVAILABLE, $situations[1]);
+        $this->assertNull($this->numberOf(1));
+        $this->assertNull($this->numberOf(2));
+        $this->assertSame(Raffle::UNAVAILABLE, $situations[3]);
+        $this->assertSame(Raffle::RESERVED, $situations[10]);
     }
 
     public function test_confirm_without_pending_returns_error(): void
@@ -226,11 +232,10 @@ class RaffleManageTest extends TestCase
         $this->assertSame('Carla Nova', $carla->name);
         $this->assertSame($carla->id, $response->json('buyer_id'));
 
-        $numbers = collect($this->raffle->fresh()->numbersList())->keyBy('number');
-        $this->assertSame(Raffle::RESERVED, $numbers[4]->situation);
-        $this->assertSame($carla->id, (int) $numbers[4]->customer_id);
-        $this->assertSame('2026-11-21 10:00', $numbers[4]->date);
-        $this->assertSame($this->bruno->id, (int) $numbers[10]->customer_id);
+        $this->assertSame(Raffle::RESERVED, $this->numberOf(4)->situation);
+        $this->assertSame($carla->id, $this->numberOf(4)->customer_id);
+        $this->assertSame('2026-11-21 10:00', $this->numberOf(4)->legacyDate());
+        $this->assertSame($this->bruno->id, $this->numberOf(10)->customer_id);
     }
 
     public function test_assign_reuses_existing_customer_by_phone(): void
@@ -242,7 +247,7 @@ class RaffleManageTest extends TestCase
             'username' => 'Outro nome',
         ])->assertOk();
 
-        $this->assertSame($this->bruno->id, (int) collect($this->raffle->fresh()->numbersList())->firstWhere('number', 20)->customer_id);
+        $this->assertSame($this->bruno->id, $this->numberOf(20)->customer_id);
         $this->assertSame('Bruno Lima', $this->bruno->fresh()->name);
     }
 
@@ -271,14 +276,7 @@ class RaffleManageTest extends TestCase
 
     public function test_history_lists_reservations(): void
     {
-        $numbers = $this->raffle->numbersList();
-        foreach ($numbers as $number) {
-            if (in_array($number->number, [1, 2], true)) {
-                $number->date = '2026-11-20 18:30';
-            }
-        }
-        $this->raffle->setNumbersList($numbers);
-        $this->raffle->save();
+        $this->raffle->takenNumbers()->whereIn('number', [1, 2])->update(['reserved_at' => '2026-11-20 18:30:00']);
 
         $this->actingAs($this->owner, 'admin')
             ->get($this->manageUrl('?tab=history'))
@@ -294,7 +292,6 @@ class RaffleManageTest extends TestCase
         $raffle = Raffle::factory()->create([
             'customer_id' => $this->owner->id,
             'total_numbers' => 10000,
-            'numbers' => json_encode(Raffle::generateNumbers(10000)),
         ]);
 
         $html = $this->actingAs($this->owner, 'admin')->get('/admin/sortition/'.$raffle->id.'/listSortition')->assertOk()->getContent();

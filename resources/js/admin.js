@@ -17,12 +17,15 @@
  *  - x-data="raffleList"      lista Minhas Rifas (resources/js/admin/raffle-list.js)
  *  - x-data="raffleManage"    gestão de bilhetes e compradores (resources/js/admin/raffle-manage.js)
  *  - x-data="raffleForm"      criação/edição de rifa (resources/js/admin/raffle-form.js)
- *  - x-data="pixKey" | "passwordForm" | "bankSelect"  configurações (resources/js/admin/settings.js)
+ *  - x-data="pixKey" | "passwordForm"  configurações (resources/js/admin/settings.js)
  *  - x-data="winners"         ganhadores e encerramento (resources/js/admin/winners.js)
  *  - x-data="releaseCheckout" pagamento da liberação: polling do status (resources/js/admin/checkout.js)
  *  - x-data="authForm"        login/cadastro (resources/js/admin/auth.js)
- *  - form[data-adm-submit]     botão de envio com spinner + bloqueio de duplo envio
+ *  - x-data="platformFees"    gestão → configurações: simulador da tarifa (resources/js/admin/platform-settings.js)
+ *  - Carregamento global (resources/js/loading.js): barra no topo em navegação/fetch e spinner no botão
+ *    de qualquer formulário enviado (bloqueia duplo envio; desligar com data-no-loading)
  */
+import './loading.js';
 import Alpine from 'alpinejs';
 import mask from '@alpinejs/mask';
 import collapse from '@alpinejs/collapse';
@@ -201,10 +204,10 @@ const SCREENS = {
     raffleForm: () => import('./admin/raffle-form.js').then((m) => m.default({ t, locale })),
     pixKey: () => import('./admin/settings.js').then((m) => m.pixKey({ t })),
     passwordForm: () => import('./admin/settings.js').then((m) => m.passwordForm({ t })),
-    bankSelect: () => import('./admin/settings.js').then((m) => m.bankSelect({ t })),
     winners: () => import('./admin/winners.js').then((m) => m.default({ t, tc })),
     releaseCheckout: () => import('./admin/checkout.js').then((m) => m.default({ t })),
     authForm: () => import('./admin/auth.js').then((m) => m.default({ t })),
+    platformFees: () => import('./admin/platform-settings.js').then((m) => m.default({ locale })),
 };
 
 function registerScreens() {
@@ -326,32 +329,6 @@ document.addEventListener(
     },
     true,
 );
-
-/* ---------- Envio de formulário: spinner + sem duplo envio ---------- */
-document.addEventListener('submit', (event) => {
-    const form = event.target;
-    if (!(form instanceof HTMLFormElement) || !form.hasAttribute('data-adm-submit') || event.defaultPrevented) {
-        return;
-    }
-    if (form.dataset.submitting === '1') {
-        event.preventDefault();
-        return;
-    }
-    form.dataset.submitting = '1';
-    form.querySelectorAll('button[type=submit]').forEach((button) => {
-        button.classList.add('is-loading');
-        button.setAttribute('aria-disabled', 'true');
-    });
-});
-window.addEventListener('pageshow', () => {
-    document.querySelectorAll('form[data-adm-submit][data-submitting]').forEach((form) => {
-        delete form.dataset.submitting;
-        form.querySelectorAll('button[type=submit]').forEach((button) => {
-            button.classList.remove('is-loading');
-            button.removeAttribute('aria-disabled');
-        });
-    });
-});
 
 Alpine.plugin(mask);
 Alpine.plugin(collapse);
