@@ -285,51 +285,6 @@ class RaffleController extends PanelController
         ]);
     }
 
-    /** Aviso no topo da lista quando há rifa aguardando liberação: com uma rifa, leva direto ao pagamento dela. */
-    private function releaseBanner(): string
-    {
-        $awaiting = Raffle::query()
-            ->where('customer_id', $this->customer()->id)
-            ->where('status', Raffle::STATUS_AWAITING_PAYMENT)
-            ->notSuspended()
-            ->latest('id')
-            ->get();
-
-        if ($awaiting->isEmpty()) {
-            return '';
-        }
-
-        if ($awaiting->count() === 1) {
-            $raffle = $awaiting->first();
-            $amount = Money::format(MercadoPago::releaseAmount($raffle), PlatformSetting::FEE_CURRENCY);
-            $title = __('admin.raffles.release.title_one', ['title' => $raffle->title]);
-            $text = __('admin.raffles.release.text_one', ['amount' => $amount]);
-            $cta = __('admin.raffles.release.cta_one', ['amount' => $amount]);
-            $link = url('/admin/'.$raffle->id.'/checkout');
-        } else {
-            $title = __('admin.raffles.release.title_many', ['count' => AdminUi::integer($awaiting->count())]);
-            $text = __('admin.raffles.release.text_many');
-            $cta = __('admin.raffles.release.cta_many');
-            $link = url('/admin/sortition?status=aguardando');
-        }
-
-        return '<section class="adm-card adm-release" aria-labelledby="adm-release-title">'
-            .'<span class="adm-release__icon" aria-hidden="true"><i class="bi bi-rocket-takeoff"></i></span>'
-            .'<div class="adm-release__body">'
-            .'<h2 class="adm-release__title" id="adm-release-title">'.$this->placeholderSafe($title).'</h2>'
-            .'<p class="adm-release__text">'.e($text).'</p>'
-            .'<p class="adm-release__steps"><i class="bi bi-shield-check" aria-hidden="true"></i>'.e(__('admin.raffles.release.steps')).'</p>'
-            .'</div>'
-            .'<a class="adm-btn adm-btn--primary adm-release__cta" href="'.e($link).'"><i class="bi bi-credit-card" aria-hidden="true"></i>'.e($cta).'</a>'
-            .'</section>';
-    }
-
-    /** Escapa o texto e as chaves, para um título com "{{...}}" não ser trocado por outro placeholder do LegacyView. */
-    private function placeholderSafe(string $text): string
-    {
-        return strtr(e($text), ['{' => '&#123;', '}' => '&#125;']);
-    }
-
     public function create(Request $request): string
     {
         return $this->panel(__('admin.title.raffles'), $this->formPage($request, null), 'sortition');
@@ -424,9 +379,8 @@ class RaffleController extends PanelController
         $drawDate = (string) $request->old('date_sortition', $raffle?->draw_date?->format('Y-m-d\TH:i') ?? '');
         $now = now()->format('Y-m-d\TH:i');
         $total = $locked ? (int) $raffle->total_numbers : (int) $request->old('generated_numbers', $raffle?->total_numbers ?? ($draft['numbers'] ?? 0));
-        $modeLocked = $this->modeLocked($raffle);
         $mercadoPago = $this->ownerUsesMercadoPago();
-        $settings = $this->formSettings($request, $raffle, $modeLocked, $mercadoPago);
+        $settings = $this->formSettings($request, $raffle, $mercadoPago);
 
         $vars = [
             'header' => $this->formHeader($raffle).$this->status($request).($draft !== [] ? $this->draftNotice() : ''),
@@ -449,7 +403,6 @@ class RaffleController extends PanelController
             'max_mb' => self::PHOTO_MAX_KB / 1024,
             'mode_pick_checked' => $settings['selection_mode'] === Raffle::MODE_PICK ? 'checked' : '',
             'mode_random_checked' => $settings['selection_mode'] === Raffle::MODE_RANDOM ? 'checked' : '',
-            'mode_locked' => $modeLocked ? 'disabled aria-disabled="true"' : '',
             'min_per_order' => $settings['min_per_order'],
             'max_per_order' => $settings['max_per_order'] ?? '',
             'require_email_locked' => $mercadoPago ? 'disabled aria-disabled="true"' : '',
@@ -480,7 +433,6 @@ class RaffleController extends PanelController
             'hasErrors' => $errors !== null && $errors->any(),
             'photos' => $editing ? $this->photoItems($raffle) : [],
             'deleteUrl' => $editing ? url('/admin/sortition/'.$raffle->id.'/deleteImageSortition') : '',
-            'modeLocked' => $modeLocked,
             'mercadoPago' => $mercadoPago,
             'settings' => $settings,
             'expirationOptions' => Raffle::EXPIRATION_OPTIONS,
@@ -494,12 +446,11 @@ class RaffleController extends PanelController
     }
 
     /**
-     * Valores do modelo/configurações avançadas para o form: old() → rifa → default. Com o modelo travado
-     * vale sempre o da rifa; com Mercado Pago o e-mail do colaborador aparece obrigatório.
+     * Valores do modelo/configurações avançadas para o form: old() → rifa → default. Com Mercado Pago o e-mail do colaborador aparece obrigatório.
      *
      * @return array{selection_mode: string, allow_random: bool, min_per_order: int, max_per_order: ?int, reservation_minutes: ?int, require_email: bool, show_progress: bool, show_participants: bool, show_ranking: bool, show_purchase_alerts: bool, show_raised: bool}
      */
-    private function formSettings(Request $request, ?Raffle $raffle, bool $modeLocked, bool $mercadoPago): array
+    private function formSettings(Request $request, ?Raffle $raffle, bool $mercadoPago): array
     {
         $current = $raffle ?? new Raffle;
         $value = fn (string $field): mixed => $request->session()->hasOldInput($field)
@@ -511,7 +462,7 @@ class RaffleController extends PanelController
             $flags[$field] = filter_var($value($field), FILTER_VALIDATE_BOOLEAN);
         }
 
-        $mode = $modeLocked ? (string) $current->selection_mode : (string) $value('selection_mode');
+        $mode = (string) $value('selection_mode');
         $minutes = filter_var($value('reservation_minutes'), FILTER_VALIDATE_INT);
         $max = filter_var($value('max_per_order'), FILTER_VALIDATE_INT);
         $min = filter_var($value('min_per_order'), FILTER_VALIDATE_INT);
@@ -616,7 +567,6 @@ class RaffleController extends PanelController
             return redirect('/admin/sortition');
         }
 
-        $modeLocked = $this->modeLocked($raffle);
         $data = $this->validateForm($request, $raffle);
 
         $raffle->fill([
@@ -640,11 +590,7 @@ class RaffleController extends PanelController
             }
         }
 
-        $settings = $this->modelSettings($data, $raffle);
-        if ($modeLocked) {
-            unset($settings['selection_mode']);
-        }
-        $raffle->fill($settings);
+        $raffle->fill($this->modelSettings($data, $raffle));
 
         $raffle->save();
 
@@ -1595,13 +1541,6 @@ class RaffleController extends PanelController
     private function ownerUsesMercadoPago(): bool
     {
         return app(PaymentGateways::class)->forOwner($this->customer())?->key() === MercadoPagoGateway::KEY;
-    }
-
-    /** O modelo (escolher números × só quantidade) não muda depois da liberação ou com números reservados/vendidos. */
-    private function modeLocked(?Raffle $raffle): bool
-    {
-        return $raffle !== null
-            && ($raffle->status !== Raffle::STATUS_AWAITING_PAYMENT || $raffle->takenNumbers()->exists());
     }
 
     /** @return array<int, string> */

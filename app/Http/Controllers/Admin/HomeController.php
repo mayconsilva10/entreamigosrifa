@@ -2,9 +2,11 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Models\PlatformSetting;
 use App\Models\Raffle;
 use App\Services\AdminDashboard;
 use App\Services\LoteriaFederal;
+use App\Services\MercadoPago;
 use App\Support\AdminUi;
 use App\Support\LegacyView;
 use App\Support\Media;
@@ -33,6 +35,8 @@ class HomeController extends PanelController
             'kpis' => $firstTime ? '' : $this->kpis($summary),
             'main' => $firstTime ? $this->onboarding($summary) : $this->attention($summary).$this->progress($summary),
             'lottery' => $this->lottery($loteria->lastResult()),
+            // Por último: o aviso traz o título da rifa e não pode receber outro placeholder
+            'release' => $this->releaseBanner(),
         ]);
 
         return $this->panel(__('admin.title.dashboard'), $content, 'dashboard');
@@ -145,7 +149,10 @@ class HomeController extends PanelController
             'awaiting' => [
                 'pending', 'bi-credit-card',
                 __('admin.dashboard.attention.awaiting'),
-                __('admin.dashboard.attention.awaiting_cta'), '/admin/'.$raffle->id.'/checkout',
+                $raffle->isSuspended()
+                    ? __('admin.dashboard.attention.awaiting_cta')
+                    : __('admin.dashboard.attention.awaiting_cta_amount', ['amount' => $this->releaseAmount($raffle)]),
+                '/admin/'.$raffle->id.'/checkout',
             ],
             'draw_soon' => [
                 'info', 'bi-calendar-event',
@@ -197,33 +204,64 @@ class HomeController extends PanelController
         $photo = $raffle->photosList()[0] ?? null;
         $awaiting = $raffle->status === Raffle::STATUS_AWAITING_PAYMENT;
 
-        $secondary = $awaiting
-            ? '<a class="adm-btn adm-btn--ghost adm-btn--sm" href="'.e(url('/admin/'.$raffle->id.'/checkout')).'">'
-                .'<i class="bi bi-credit-card" aria-hidden="true"></i>'.e(__('admin.dashboard.attention.awaiting_cta')).'</a>'
-            : '<button type="button" class="adm-btn adm-btn--ghost adm-btn--sm" x-copy="$el.dataset.url" data-url="'.e(url('/share/'.$raffle->share_code)).'">'
+        $manageUrl = url('/admin/sortition/'.$raffle->id.'/listSortition');
+        $manageButton = '<a class="adm-btn adm-btn--secondary adm-btn--sm" href="'.e($manageUrl).'">'
+            .'<i class="bi bi-sliders" aria-hidden="true"></i>'.e(__('admin.dashboard.progress.manage')).'</a>';
+        $draw = e(AdminUi::drawWhen($raffle->draw_date));
+
+        if ($awaiting) {
+            // Ainda não publicada: no lugar da barra vazia, o que falta para liberar e o botão de pagar com o valor
+            $payable = ! $raffle->isSuspended();
+            $amount = $this->releaseAmount($raffle);
+
+            $details = LegacyView::render('admin/modules/home/dashboard/raffle_card_release', [
+                'text' => e($payable
+                    ? __('admin.dashboard.progress.release_text', ['amount' => $amount])
+                    : __('admin.dashboard.progress.release_suspended')),
+                'numbers' => e(trans_choice('admin.dashboard.progress.numbers', $stats['total'], ['count' => AdminUi::integer($stats['total'])])),
+                'draw' => $draw,
+            ]);
+            $actions = $manageButton.($payable
+                ? '<a class="adm-btn adm-btn--primary adm-btn--sm" href="'.e(url('/admin/'.$raffle->id.'/checkout')).'">'
+                    .'<i class="bi bi-credit-card" aria-hidden="true"></i>'.e(__('admin.dashboard.attention.awaiting_cta_amount', ['amount' => $amount])).'</a>'
+                : '');
+        } else {
+            $details = LegacyView::render('admin/modules/home/dashboard/raffle_card_progress', [
+                'paid_pct' => round($stats['paid'] * 100 / $total, 2),
+                'reserved_pct' => round($stats['reserved'] * 100 / $total, 2),
+                'bar_label' => e(__('admin.dashboard.progress.bar_label', [
+                    'paid' => AdminUi::integer($stats['paid']),
+                    'reserved' => AdminUi::integer($stats['reserved']),
+                    'free' => AdminUi::integer($stats['free']),
+                ])),
+                'sold' => e(__('admin.dashboard.progress.sold', [
+                    'sold' => AdminUi::integer($stats['paid']),
+                    'total' => AdminUi::integer($stats['total']),
+                ])),
+                'percent' => $stats['percent'],
+                'amount' => e(Money::format($stats['paid_amount'], $stats['currency'])),
+                'draw' => $draw,
+            ]);
+            $actions = $manageButton
+                .'<button type="button" class="adm-btn adm-btn--ghost adm-btn--sm" x-copy="$el.dataset.url" data-url="'.e(url('/share/'.$raffle->share_code)).'">'
                 .'<i class="bi bi-link-45deg" aria-hidden="true"></i>'.e(__('admin.dashboard.progress.copy')).'</button>';
+        }
 
         return LegacyView::render('admin/modules/home/dashboard/raffle_card', [
+            // Antes do título: um título com "{{details}}" não pode receber o bloco
+            'details' => $details,
+            'actions' => $actions,
             'photo' => e(Media::exists($photo) ? Media::url($photo) : url('storage/images/system/default-placeholder.png')),
             'title' => e($raffle->title),
-            'manage' => e(url('/admin/sortition/'.$raffle->id.'/listSortition')),
+            'manage' => e($manageUrl),
             'badge' => AdminUi::badge(AdminUi::raffleStatus($raffle->status, $raffle->winnersList() !== [])),
-            'paid_pct' => round($stats['paid'] * 100 / $total, 2),
-            'reserved_pct' => round($stats['reserved'] * 100 / $total, 2),
-            'bar_label' => e(__('admin.dashboard.progress.bar_label', [
-                'paid' => AdminUi::integer($stats['paid']),
-                'reserved' => AdminUi::integer($stats['reserved']),
-                'free' => AdminUi::integer($stats['free']),
-            ])),
-            'sold' => e(__('admin.dashboard.progress.sold', [
-                'sold' => AdminUi::integer($stats['paid']),
-                'total' => AdminUi::integer($stats['total']),
-            ])),
-            'percent' => $stats['percent'],
-            'amount' => e(Money::format($stats['paid_amount'], $stats['currency'])),
-            'draw' => e(AdminUi::drawWhen($raffle->draw_date)),
-            'secondary' => $secondary,
         ]);
+    }
+
+    /** Tarifa de liberação a pagar (já com o desconto do cupom), formatada. */
+    private function releaseAmount(Raffle $raffle): string
+    {
+        return Money::format(MercadoPago::releaseAmount($raffle), PlatformSetting::FEE_CURRENCY);
     }
 
     /** @param  array{tr: string, numeroConcurso: string, numeroConcursoProximo: string, dataApuracao: string}  $result */

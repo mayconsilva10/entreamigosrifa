@@ -1655,6 +1655,24 @@
     color: var(--ink-900);
 }
 
+.adm-raffle-card__release {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 0 0 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--st-pending-bg);
+    color: var(--st-pending);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.4;
+}
+
+.adm-raffle-card__release .bi {
+    margin-top: 1px;
+}
+
 .adm-raffle-card__actions {
     display: flex;
     flex-wrap: wrap;

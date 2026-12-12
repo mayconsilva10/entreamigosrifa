@@ -1,4 +1,5 @@
 {{header}}
+{{release}}
 {{kpis}}
 <div class="adm-dash">
   <div class="adm-dash__main">

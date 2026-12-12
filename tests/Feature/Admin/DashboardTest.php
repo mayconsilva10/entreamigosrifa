@@ -107,6 +107,34 @@ class DashboardTest extends TestCase
             ->assertDontSee('Chave Pix não configurada');
     }
 
+    public function test_awaiting_raffle_shows_release_banner_and_card_with_pay_amount(): void
+    {
+        config(['rifa.price_per_number' => 0.5]);
+        $raffle = Raffle::factory()->awaitingPayment()->create(['customer_id' => $this->owner->id, 'title' => 'Rifa Nova']);
+        $checkoutUrl = url('/admin/'.$raffle->id.'/checkout');
+
+        $html = $this->actingAs($this->owner, 'admin')->get('/admin')->assertOk()->getContent();
+
+        $this->assertStringContainsString('class="adm-card adm-release"', $html);
+        $this->assertStringContainsString('Falta só um passo para publicar “Rifa Nova”', $html);
+        $this->assertStringContainsString('Ainda não publicada. Pague a liberação de R$ 50,00 para abrir as vendas.', $html);
+        $this->assertStringContainsString('Pagar R$ 50,00', $html);
+        $this->assertStringNotContainsString('adm-stackbar', $html);
+        // Aviso, item de atenção e botão do card
+        $this->assertSame(3, substr_count($html, 'href="'.$checkoutUrl.'"'));
+    }
+
+    public function test_suspended_awaiting_raffle_has_no_release_banner_or_card_pay_button(): void
+    {
+        $raffle = Raffle::factory()->awaitingPayment()->create(['customer_id' => $this->owner->id, 'suspended_at' => now()]);
+
+        $html = $this->actingAs($this->owner, 'admin')->get('/admin')->assertOk()->getContent();
+
+        $this->assertStringNotContainsString('adm-release', $html);
+        $this->assertStringContainsString('Liberação suspensa pela plataforma.', $html);
+        $this->assertSame(1, substr_count($html, 'href="'.url('/admin/'.$raffle->id.'/checkout').'"'));
+    }
+
     public function test_amounts_in_different_currencies_are_grouped_without_count_up(): void
     {
         Raffle::factory()->withNumbers([1], Raffle::UNAVAILABLE, $this->buyer->id)
