@@ -26,6 +26,13 @@ class StripeApi
     /** Status HTTP da última chamada (0 = sem resposta: timeout, erro de rede ou sem chave; null = nenhuma chamada). */
     private ?int $lastStatus = null;
 
+    /**
+     * Código e campo do erro da última chamada recusada (error.code/error.param; nunca o corpo inteiro).
+     *
+     * @var array{code: string, param: string}
+     */
+    private array $lastError = ['code' => '', 'param' => ''];
+
     public function __construct(private string $secretKey) {}
 
     /** A chave tem formato de chave secreta (ou restrita) do Stripe. */
@@ -51,6 +58,18 @@ class StripeApi
         return $this->lastStatus;
     }
 
+    /** Campo apontado pelo erro da última chamada recusada (error.param; vazio quando não houve erro ou não veio campo). */
+    public function lastErrorParam(): string
+    {
+        return $this->lastError['param'];
+    }
+
+    /** Código do erro da última chamada recusada (error.code ou error.type; vazio quando não houve erro). */
+    public function lastErrorCode(): string
+    {
+        return $this->lastError['code'];
+    }
+
     /** A última chamada respondeu que o recurso não existe nesta conta (404), o que não é falha da API. */
     public function lastCallWasNotFound(): bool
     {
@@ -67,6 +86,7 @@ class StripeApi
     public function send(string $method, string $uri, array $data = [], ?string $idempotencyKey = null): ?array
     {
         $this->lastStatus = 0;
+        $this->lastError = ['code' => '', 'param' => ''];
 
         if (! $this->configured()) {
             return null;
@@ -84,7 +104,8 @@ class StripeApi
             $this->lastStatus = $response->status();
 
             if (! $response->successful()) {
-                Log::warning('Stripe '.$method.' '.self::logUri($uri).' falhou', ['status' => $response->status(), 'error' => self::errorCode($response)]);
+                $this->lastError = ['code' => self::errorCode($response), 'param' => (string) data_get($response->json(), 'error.param', '')];
+                Log::warning('Stripe '.$method.' '.self::logUri($uri).' falhou', ['status' => $response->status(), 'error' => $this->lastError['code']]);
 
                 return null;
             }

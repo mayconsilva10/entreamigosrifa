@@ -1030,7 +1030,7 @@ return [
             'active' => [
                 'label' => 'Active gateway',
                 'hint' => 'Only connected gateways are listed. Credentials are checked on the API before switching.',
-                'switch_warning' => 'When you switch the active gateway, Pix already issued on the previous one remain valid, but they only release the raffle through its webhook (the owner screen only checks the new gateway). Keep the previous gateway connected, with a working webhook, until those Pix expire.',
+                'switch_short' => 'After switching, Pix already issued on the previous gateway only release the raffle through its webhook: keep it connected until they expire.',
                 'confirm_title' => 'Switch the active gateway?',
                 'confirm_text' => 'New fees will be charged on the chosen gateway. Pix already issued on :previous only release the raffle through its webhook: do not disconnect :previous while there are open Pix.',
                 'none' => 'the previous gateway',
@@ -1051,6 +1051,9 @@ return [
                 'key' => 'Key',
                 'key_suffix' => 'ending in :suffix',
                 'connected_at' => 'Connected at',
+                'minimum_short' => 'minimum :amount',
+                'env_account' => 'Using the .env token (fallback)',
+                'no_account' => 'No account connected',
             ],
             'fields' => [
                 'access_token' => 'Access token',
@@ -1081,6 +1084,7 @@ return [
             'replace_active' => 'This is the active gateway: switching to a key from another account stops checking Pix already issued on the previous account.',
             'connect' => 'Connect',
             'reconnect' => 'Replace credentials',
+            'connect_named' => 'Connect :gateway',
             'test' => 'Test connection',
             'disconnect' => [
                 'submit' => 'Disconnect',

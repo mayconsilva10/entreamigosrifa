@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Services\Gateways\AcceptsWebhookSecret;
 use App\Services\Gateways\GatewayConnection;
 use App\Services\Gateways\PaymentGateways;
 use App\Services\NumberPaymentSync;
@@ -51,6 +52,22 @@ class GatewayConnectController extends PanelController
         $connected = $current->connectWithApiKey($apiKey);
 
         return redirect(self::SETTINGS_URL.'?status='.($connected ? 'gateway_connected' : 'gateway_key_invalid'));
+    }
+
+    /**
+     * Segredo do webhook (whsec_ do Stripe) colado pelo dono quando o endpoint não pôde ser criado sozinho (site sem https).
+     * Só para gateway conectado que assina o webhook com segredo.
+     */
+    public function storeWebhookSecret(Request $request, string $gateway, PaymentGateways $gateways): RedirectResponse
+    {
+        abort_unless($gateways->has($gateway), 404);
+
+        $instance = $gateways->get($gateway, $this->customer());
+        abort_unless($instance instanceof AcceptsWebhookSecret, 404);
+
+        $saved = $instance->storeWebhookSecret((string) $request->input('webhook_secret', ''));
+
+        return redirect(self::SETTINGS_URL.'?status='.($saved ? 'gateway_webhook_saved' : 'gateway_webhook_invalid'));
     }
 
     /**

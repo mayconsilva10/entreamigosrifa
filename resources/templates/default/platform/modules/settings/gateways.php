@@ -1,7 +1,9 @@
-<div class="adm-pform">
+<div class="adm-pgw-section">
   <p class="adm-hint">{{t:platform.settings.gateways.hint}}</p>
-  {{status}}
-  {{selector}}
+  <div class="adm-pgw-section__top">
+    {{status}}
+    {{selector}}
+  </div>
   <div class="adm-pgw__list">
     {{cards}}
   </div>

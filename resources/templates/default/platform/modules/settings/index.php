@@ -1,7 +1,7 @@
 {{header}}
+<div class="adm-pgw-wrap">{{gateways}}</div>
 <div class="adm-dash">
   <div class="adm-dash__main">
-    {{gateways}}
     {{fees}}
     {{notice}}
   </div>

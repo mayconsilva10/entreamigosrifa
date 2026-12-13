@@ -107,6 +107,7 @@ Route::middleware(['auth:admin', EnsureCustomerCanUsePanel::class])->prefix('adm
     Route::controller(Admin\GatewayConnectController::class)->prefix('customer/gateways')->middleware(BlockDuringImpersonation::class)->group(function () {
         Route::post('/active', 'activate')->name('admin.gateways.active');
         Route::post('/{gateway}/key', 'storeKey')->where('gateway', '[a-z0-9_]+')->middleware('throttle:10,1')->name('admin.gateways.key');
+        Route::post('/{gateway}/webhook-secret', 'storeWebhookSecret')->where('gateway', '[a-z0-9_]+')->middleware('throttle:10,1')->name('admin.gateways.webhook_secret');
         Route::post('/{gateway}/disconnect', 'disconnect')->where('gateway', '[a-z0-9_]+')->name('admin.gateways.disconnect');
     });
 

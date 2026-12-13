@@ -98,3 +98,27 @@ testes, logs, ESTADO ou PLANO; testes só com Http::fake). Conta sandbox já val
 
 - Remover colunas/atributos `mp_*` e métodos de compatibilidade; atualizar `.claude/pagamento/PLANO.md` "Contexto fixo".
 - Checklist: nenhum controller chama API de gateway direto; status só da API; sem token/QR/e-mail em log; todos os testes de pagamento verdes.
+
+## Etapa 7 — Stripe do dono (Pix + cartão com chave de API)
+
+Pedido pelo usuário em 2026-12-12. Reaproveitar `App\Services\Gateways\StripeApi` (HTTP form-encoded, assinatura `Stripe-Signature`)
+e o que já foi validado em `Platform/StripePlatformGateway` — sem duplicar HTTP nem mapeamento de status (extrair o que for comum).
+Não mexer no comportamento do Stripe da plataforma além dessa extração; seus testes (`StripePlatformGatewayTest`) continuam verdes.
+
+- `StripeGateway` implementa `PaymentGateway`, registrado em `config('rifa.payment_gateways')` com a chave `stripe`.
+- **Conexão**: o dono cola a chave secreta (`sk_`/`rk_`) no card do Stripe na tela Pagamentos; conferida em `GET /v1/account`
+  (`external_account_id` = `acct_`). Com https, criar/atualizar o endpoint por `POST /v1/webhook_endpoints` apontando para
+  `/webhooks/stripe/owner/{owner}` com os eventos do Stripe da plataforma e guardar o `secret` devolvido (e o id) nas credenciais
+  criptografadas da `gateway_accounts`; desconectar remove o endpoint. Sem https, o card mostra a URL e um campo para o segredo `whsec_`.
+- **Pix**: PaymentIntent `payment_method_types[]=pix` confirmado no servidor, `metadata.reference = np:{id}`, `Idempotency-Key`,
+  validade alinhada à reserva (`payment_method_options[pix][expires_after_seconds]`, 60 s–14 dias), QR de `next_action.pix_display_qr_code`.
+  Reaproveitar o PaymentIntent pendente do mesmo pagamento e cancelar os vencidos pela API. Mínimo R$ 0,50.
+- **Cartão**: Checkout Session (`supportsCheckout` = true) com `payment_intent_data.metadata.reference = np:{id}`; `expireCheckout`
+  usa `POST /v1/checkout/sessions/{id}/expire`.
+- **Consulta/baixa**: `fetchPayment` (pi_ e cs_), `findByReference`/`searchByReference` via `/v1/payment_intents/search`,
+  `cancelPayment`, `parseWebhook` com o segredo da conta do dono (status sempre da API). Estorno e disputa viram Refunded/ChargedBack.
+- **CPF**: `requiresBuyerDocument` = false por padrão; se a API recusar Pix sem `billing_details.tax_id`, mapear esse erro e pedir
+  o documento pelo fluxo já existente (`document_required`), sem guardar o CPF.
+- i18n pt_BR/en do card; `npm run build` se mexer em JS/CSS.
+- Pronto quando: `StripeGatewayTest` (Http::fake) cobre conexão, webhook endpoint, Pix, reaproveitamento, cartão, consulta, busca,
+  cancelamento, webhook válido/inválido, estorno/disputa e falha de API; testes de pagamento do dono e da plataforma verdes.

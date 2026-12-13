@@ -9,6 +9,7 @@ use App\Models\Raffle;
 use App\Services\Gateways\GatewayPaymentStatus;
 use App\Services\Gateways\PaymentGateway;
 use App\Services\Gateways\PaymentGateways;
+use App\Services\Gateways\StripeGateway;
 use App\Services\MercadoPago;
 use App\Services\NumberPaymentSync;
 use App\Support\Cpf;
@@ -139,7 +140,7 @@ class CheckoutController extends SiteController
             // Confere na API do dono; o payment_id da query string só indica qual pagamento consultar
             if ($payment) {
                 $hint = (string) $request->query('payment_id', '');
-                $sync->sync($payment, ctype_digit($hint) ? $hint : null);
+                $sync->sync($payment, $this->checkoutHint($payment, $hint));
             }
 
             return redirect('/checkoutFinish/'.$shareCode.'?type_payment=mp');
@@ -382,6 +383,19 @@ class CheckoutController extends SiteController
         $payment->update(['gateway_reference_id' => $checkout->id, 'checkout_url' => $checkout->url]);
 
         return redirect()->away($checkout->url);
+    }
+
+    /**
+     * Id devolvido no retorno do link de pagamento, só no formato do gateway do pagamento (Mercado Pago: número;
+     * Stripe: Checkout Session cs_). É apenas uma dica de qual pagamento consultar: o status vem sempre da API.
+     */
+    private function checkoutHint(NumberPayment $payment, string $hint): ?string
+    {
+        return match (true) {
+            ctype_digit($hint) => $hint,
+            $payment->gateway === StripeGateway::KEY && preg_match('/^cs_[A-Za-z0-9_]{1,250}$/', $hint) === 1 => $hint,
+            default => null,
+        };
     }
 
     private function pendingOf(Raffle $raffle, Customer $visitor, string $method): ?NumberPayment

@@ -191,17 +191,23 @@ class SettingsController extends PlatformController
             default => AdminUi::badge('expired', __('platform.settings.gateways.badges.disconnected')),
         };
 
-        $facts = $this->fact(__('platform.settings.gateways.facts.methods'), __($card['supports_checkout']
-            ? 'platform.settings.gateways.facts.pix_card' : 'platform.settings.gateways.facts.pix_only'));
+        $meta = __($card['supports_checkout'] ? 'platform.settings.gateways.facts.pix_card' : 'platform.settings.gateways.facts.pix_only');
         if ($card['minimum'] > 0) {
-            $facts .= $this->fact(__('platform.settings.gateways.facts.minimum'), '<span class="adm-num">'.e(Money::format($card['minimum'], PlatformSetting::FEE_CURRENCY)).'</span>', false);
+            $meta .= ' · '.__('platform.settings.gateways.facts.minimum_short', ['amount' => Money::format($card['minimum'], PlatformSetting::FEE_CURRENCY)]);
         }
 
         if ($connected && $account !== null) {
-            $facts .= $this->fact(__('platform.settings.gateways.facts.account'), '<span class="adm-num">'.self::text((string) $account->external_account_id).'</span>', false)
-                .$this->fact(__('platform.settings.gateways.facts.key'), e(__('platform.settings.gateways.facts.key_suffix', ['suffix' => $account->credentialSuffix($main)])))
-                .$this->fact(__('platform.settings.gateways.facts.connected_at'), self::text(self::datetime($account->updated_at)
-                    .($account->connectedBy !== null ? ' · '.$account->connectedBy->name : '')), false);
+            $details = [
+                __('platform.settings.gateways.facts.account').': '.((string) $account->external_account_id ?: '—'),
+                __('platform.settings.gateways.facts.key').' '.__('platform.settings.gateways.facts.key_suffix', ['suffix' => $account->credentialSuffix($main)]),
+            ];
+            $accountInfo = '<p class="adm-pgw__account-main adm-num">'.e(implode(' · ', $details)).'</p>'
+                .'<p class="adm-pgw__account-sub">'.e(__('platform.settings.gateways.facts.connected_at').' '.self::datetime($account->updated_at)
+                    .($account->connectedBy !== null ? ' · '.$account->connectedBy->name : '')).'</p>';
+        } elseif ($card['env_fallback']) {
+            $accountInfo = '<p class="adm-pgw__account-sub">'.e(__('platform.settings.gateways.facts.env_account')).'</p>';
+        } else {
+            $accountInfo = '<p class="adm-pgw__account-sub">'.e(__('platform.settings.gateways.facts.no_account')).'</p>';
         }
 
         $fields = '';
@@ -239,49 +245,60 @@ class SettingsController extends PlatformController
 
         return LegacyView::render('platform/modules/settings/gateway_card', [
             'key' => e($key),
+            'active_class' => $card['active'] ? ' adm-pgw--active' : '',
             'label' => e($card['label']),
             'badge' => $badge,
-            'facts' => $facts,
+            'meta' => e($meta),
+            'account' => $accountInfo,
+            'webhook_status' => $this->gatewayWebhookStatus($card),
             'webhook' => $this->gatewayWebhook($card),
             'fields' => $fields,
             'connect_hint' => $connectHint === '' ? '' : '<p class="adm-hint">'.e($connectHint).'</p>',
             'connect_action' => e(route('platform.settings.gateways.connect', ['gateway' => $key])),
-            'connect_label' => e(__($account !== null ? 'platform.settings.gateways.reconnect' : 'platform.settings.gateways.connect')),
+            'connect_label' => e(__($account !== null ? 'platform.settings.gateways.reconnect' : 'platform.settings.gateways.connect_named', ['gateway' => $card['label']])),
+            'submit_label' => e(__($account !== null ? 'platform.settings.gateways.reconnect' : 'platform.settings.gateways.connect')),
             'actions' => $actions,
         ]);
     }
 
     /**
-     * Webhook do gateway: criado pela API ao conectar (mostra se ficou configurado) ou URL para colar no painel dele.
+     * Situação do webhook criado pela API ao conectar (só gateways que gerenciam o próprio webhook e já conectados).
      *
      * @param  array{key: string, manages_webhook: bool, account: PlatformGatewayAccount|null, connected: bool}  $card
      */
+    private function gatewayWebhookStatus(array $card): string
+    {
+        if (! $card['manages_webhook'] || ! $card['connected']) {
+            return '';
+        }
+
+        $https = str_starts_with(route('webhooks.gateway.platform', ['gateway' => $card['key']]), 'https://');
+        [$tone, $icon, $message] = $card['account']?->credential('webhook_id') !== ''
+            ? ['ok', 'bi-broadcast', __('platform.settings.gateways.webhook.managed_ok')]
+            : ['warn', 'bi-exclamation-triangle-fill', __($https ? 'platform.settings.gateways.webhook.managed_failed' : 'platform.settings.gateways.webhook.no_https')];
+
+        return '<p class="adm-pgw__webhook adm-pgw__webhook--'.$tone.'"><i class="bi '.$icon.'" aria-hidden="true"></i>'.e($message).'</p>';
+    }
+
+    /**
+     * URL do webhook para colar no painel do gateway (gateways que não criam o webhook pela API), dentro do formulário de conexão.
+     *
+     * @param  array{key: string, manages_webhook: bool}  $card
+     */
     private function gatewayWebhook(array $card): string
     {
+        if ($card['manages_webhook']) {
+            return '';
+        }
+
         $url = route('webhooks.gateway.platform', ['gateway' => $card['key']]);
         $https = str_starts_with($url, 'https://');
-
-        if ($card['manages_webhook']) {
-            if (! $card['connected']) {
-                return '';
-            }
-
-            return $card['account']?->credential('webhook_id') !== ''
-                ? $this->notice('paid', 'bi-broadcast', __('platform.settings.gateways.webhook.managed_ok'))
-                : $this->notice('pending', 'bi-exclamation-triangle-fill', __($https
-                    ? 'platform.settings.gateways.webhook.managed_failed' : 'platform.settings.gateways.webhook.no_https'));
-        }
 
         return '<div class="adm-field">'
             .'<span class="adm-label">'.e(__('platform.settings.gateways.webhook.url')).'</span>'
             .'<code class="adm-pgw__url adm-num">'.self::text($url).'</code>'
             .'<span class="adm-hint">'.e(__($https ? 'platform.settings.gateways.webhook.paste' : 'platform.settings.gateways.webhook.no_https')).'</span>'
             .'</div>';
-    }
-
-    private function fact(string $label, string $value, bool $escape = true): string
-    {
-        return '<div class="adm-dl__row"><dt>'.e($label).'</dt><dd>'.($escape ? e($value) : $value).'</dd></div>';
     }
 
     private function notice(string $tone, string $icon, string $message): string

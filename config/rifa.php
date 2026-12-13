@@ -5,6 +5,7 @@ use App\Services\Gateways\MercadoPagoGateway;
 use App\Services\Gateways\Platform\AsaasPlatformGateway;
 use App\Services\Gateways\Platform\MercadoPagoPlatformGateway;
 use App\Services\Gateways\Platform\StripePlatformGateway;
+use App\Services\Gateways\StripeGateway;
 
 return [
 
@@ -75,6 +76,7 @@ return [
     'payment_gateways' => [
         MercadoPagoGateway::KEY => MercadoPagoGateway::class,
         AsaasGateway::KEY => AsaasGateway::class,
+        StripeGateway::KEY => StripeGateway::class,
     ],
 
     /*

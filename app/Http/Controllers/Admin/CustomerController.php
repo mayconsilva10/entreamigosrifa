@@ -6,6 +6,7 @@ use App\Models\Customer;
 use App\Models\GatewayAccount;
 use App\Models\Transaction;
 use App\Services\AdminPaymentHistory;
+use App\Services\Gateways\AcceptsWebhookSecret;
 use App\Services\Gateways\GatewayConnection;
 use App\Services\Gateways\MercadoPagoGateway;
 use App\Services\Gateways\PaymentGateway;
@@ -60,6 +61,7 @@ class CustomerController extends PanelController
             'mp_connected_other_account' => 'danger', 'mp_disconnect_pending' => 'danger', 'mp_token_invalid' => 'danger', 'mp_token_connected' => 'success',
             'gateway_activated' => 'success', 'gateway_activate_failed' => 'danger', 'gateway_connected' => 'success',
             'gateway_key_invalid' => 'danger', 'gateway_disconnected' => 'success', 'gateway_disconnect_pending' => 'danger',
+            'gateway_webhook_saved' => 'success', 'gateway_webhook_invalid' => 'danger',
         ];
 
         $messages = [];
@@ -342,6 +344,10 @@ class CustomerController extends PanelController
                 .'</div>';
         }
 
+        if ($connected && $gateway instanceof AcceptsWebhookSecret) {
+            $body .= $this->webhookSecretForm($gateway, $key, $label);
+        }
+
         if ($gateway::connection() === GatewayConnection::ApiKey) {
             $form = LegacyView::render('admin/modules/customers/settings/payments/gateway_api_key', [
                 'key' => e($key),
@@ -378,6 +384,29 @@ class CustomerController extends PanelController
                 : '<span class="adm-badge adm-badge--neutral">'.e(__('admin.settings.mp.token_empty')).'</span>',
             'warning' => $warning,
             'body' => $body,
+        ]);
+    }
+
+    /**
+     * Webhook sem endpoint criado automaticamente (site sem https ou falha da API): URL e eventos a cadastrar no painel
+     * do gateway e o campo do segredo que ele gera. Com o endpoint criado, nada aparece.
+     */
+    private function webhookSecretForm(AcceptsWebhookSecret $gateway, string $key, string $label): string
+    {
+        $url = $gateway->manualWebhookUrl();
+
+        if ($url === null) {
+            return '';
+        }
+
+        return LegacyView::render('admin/modules/customers/settings/payments/gateway_webhook_secret', [
+            'key' => e($key),
+            'url' => e($url),
+            'events' => e(implode(', ', $gateway->webhookEvents())),
+            'intro' => e(__('admin.settings.gateways.webhook_manual', ['gateway' => $label])),
+            'state' => $gateway->hasWebhookSecret()
+                ? '<span class="adm-badge adm-badge--paid"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>'.e(__('admin.settings.gateways.webhook_secret_saved')).'</span>'
+                : '<span class="adm-badge adm-badge--neutral">'.e(__('admin.settings.mp.token_empty')).'</span>',
         ]);
     }
 

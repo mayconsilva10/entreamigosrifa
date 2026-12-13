@@ -8,16 +8,12 @@ use App\Models\Raffle;
 use App\Services\Gateways\CheckoutLink;
 use App\Services\Gateways\GatewayPayment;
 use App\Services\Gateways\GatewayPaymentStatus;
-use App\Services\Gateways\InvalidWebhookSignatureException;
 use App\Services\Gateways\PixCharge;
 use App\Services\Gateways\StripeApi;
+use App\Services\Gateways\StripePaymentIntents;
 use App\Services\ReleaseFee;
-use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
-use Throwable;
 
 /**
  * Stripe da plataforma (taxa de liberação), via HTTP sem SDK, com a chave secreta e o segredo do webhook da conta salva.
@@ -31,37 +27,25 @@ class StripePlatformGateway implements PlatformGateway
     public const KEY = 'stripe';
 
     /** Menor cobrança do Stripe em BRL. */
-    public const MIN_CHARGE_VALUE = 0.50;
+    public const MIN_CHARGE_VALUE = StripePaymentIntents::MIN_CHARGE_VALUE;
 
     /** Eventos que avisam de mudança no pagamento (o status vem sempre da API). */
-    public const WEBHOOK_EVENTS = [
-        'payment_intent.succeeded',
-        'payment_intent.processing',
-        'payment_intent.payment_failed',
-        'payment_intent.canceled',
-        'charge.refunded',
-        'charge.dispute.created',
-    ];
+    public const WEBHOOK_EVENTS = StripePaymentIntents::WEBHOOK_EVENTS;
 
     /** Tolerância do carimbo de tempo do Stripe-Signature (contra reenvio de notificação antiga). */
-    public const SIGNATURE_TOLERANCE_SECONDS = 300;
+    public const SIGNATURE_TOLERANCE_SECONDS = StripePaymentIntents::SIGNATURE_TOLERANCE_SECONDS;
 
     /** Validade do Pix (o QR expira e o PaymentIntent deixa de aceitar pagamento). */
     private const PIX_EXPIRES_SECONDS = 3600;
 
-    /** Um Pix pendente só é reaproveitado se ainda tiver pelo menos este tempo de validade. */
-    private const PIX_REUSE_MARGIN_SECONDS = 120;
-
-    private const SEARCH_LIMIT = 100;
-
-    /** Maior imagem do QR aceita no download (a página mostra em base64). */
-    private const QR_IMAGE_MAX_BYTES = 512000;
-
     private StripeApi $api;
+
+    private StripePaymentIntents $intents;
 
     public function __construct(string $secretKey = '', private string $webhookSecret = '')
     {
         $this->api = new StripeApi($secretKey);
+        $this->intents = new StripePaymentIntents($this->api, 'Stripe (plataforma)');
     }
 
     /** Chave secreta e segredo do webhook da conta salva (credentials secret_key e webhook_secret); sem conta = sem configuração. */
@@ -115,37 +99,16 @@ class StripePlatformGateway implements PlatformGateway
             return null;
         }
 
-        $reference = ReleaseFee::reference($raffle);
-        $cents = self::cents($amount);
-        $existing = $this->searchByReference($reference);
+        $intent = $this->intents->pixIntent(
+            ReleaseFee::reference($raffle),
+            StripePaymentIntents::cents($amount),
+            self::PIX_EXPIRES_SECONDS,
+            Str::limit('Liberação da rifa '.$raffle->title, 250, ''),
+            ['type' => 'pix'],
+            'rl-pix-',
+        );
 
-        if ($existing === null) {
-            return null;
-        }
-
-        $reusable = null;
-        foreach ($existing as $intent) {
-            if (($intent['status'] ?? null) !== 'requires_action' || data_get($intent, 'next_action.type') !== 'pix_display_qr_code') {
-                continue;
-            }
-
-            $expiresAt = (int) data_get($intent, 'next_action.pix_display_qr_code.expires_at', 0);
-            if ($reusable === null && (int) ($intent['amount'] ?? 0) === $cents
-                && strtolower((string) ($intent['currency'] ?? '')) === 'brl'
-                && $expiresAt > time() + self::PIX_REUSE_MARGIN_SECONDS) {
-                $reusable = $intent;
-
-                continue;
-            }
-
-            if ($this->api->send('POST', '/payment_intents/'.rawurlencode((string) $intent['id']).'/cancel') === null) {
-                return null;
-            }
-        }
-
-        $intent = $reusable ?? $this->createPixIntent($raffle, $reference, $cents, $existing);
-
-        return $intent !== null ? $this->pixCharge($intent) : null;
+        return $intent !== null ? $this->intents->pixCharge($intent) : null;
     }
 
     /**
@@ -171,7 +134,7 @@ class StripePlatformGateway implements PlatformGateway
                 'quantity' => 1,
                 'price_data' => [
                     'currency' => strtolower(PlatformSetting::FEE_CURRENCY),
-                    'unit_amount' => self::cents($amount),
+                    'unit_amount' => StripePaymentIntents::cents($amount),
                     'product_data' => ['name' => $description],
                 ],
             ]],
@@ -195,27 +158,15 @@ class StripePlatformGateway implements PlatformGateway
      */
     public function fetchPayment(string $gatewayPaymentId): ?GatewayPayment
     {
-        $paymentIntentId = $gatewayPaymentId;
+        $data = $this->intents->fetch($gatewayPaymentId);
 
-        if (str_starts_with($gatewayPaymentId, 'cs_')) {
-            $session = $this->api->send('GET', '/checkout/sessions/'.rawurlencode($gatewayPaymentId));
-            $paymentIntentId = data_get($session, 'payment_intent');
-            $paymentIntentId = is_array($paymentIntentId) ? ($paymentIntentId['id'] ?? null) : $paymentIntentId;
-
-            if (! is_string($paymentIntentId) || $paymentIntentId === '') {
-                return null;
-            }
-        }
-
-        $data = $this->api->send('GET', '/payment_intents/'.rawurlencode($paymentIntentId), ['expand' => ['latest_charge']]);
-
-        return is_array($data) && isset($data['id']) ? self::toPayment($data) : null;
+        return $data !== null ? self::toPayment($data) : null;
     }
 
     /** Só a referência "rl:{id}" (busca por metadata); cada PaymentIntent pago é reconsultado para ver estorno e disputa. */
     public function findApprovedByReference(Raffle $raffle): ?GatewayPayment
     {
-        $intents = $this->searchByReference(ReleaseFee::reference($raffle));
+        $intents = $this->intents->search(ReleaseFee::reference($raffle));
 
         foreach ($intents ?? [] as $intent) {
             if (($intent['status'] ?? null) !== 'succeeded') {
@@ -277,23 +228,7 @@ class StripePlatformGateway implements PlatformGateway
      */
     public function parseWebhook(Request $request): ?string
     {
-        $payload = (string) $request->getContent();
-
-        if (! StripeApi::hasValidSignature($payload, (string) $request->header('Stripe-Signature', ''), $this->webhookSecret, self::SIGNATURE_TOLERANCE_SECONDS)) {
-            throw new InvalidWebhookSignatureException('Assinatura do webhook do Stripe (plataforma) inválida');
-        }
-
-        $event = json_decode($payload, true);
-
-        if (! is_array($event) || ! in_array($event['type'] ?? null, self::WEBHOOK_EVENTS, true)) {
-            return null;
-        }
-
-        $object = (array) data_get($event, 'data.object', []);
-        $paymentIntentId = ($object['object'] ?? null) === 'payment_intent' ? ($object['id'] ?? null) : ($object['payment_intent'] ?? null);
-        $paymentIntentId = is_array($paymentIntentId) ? ($paymentIntentId['id'] ?? null) : $paymentIntentId;
-
-        return is_string($paymentIntentId) && str_starts_with($paymentIntentId, 'pi_') ? $paymentIntentId : null;
+        return StripePaymentIntents::paymentIntentIdFromWebhook($request, $this->webhookSecret, 'Assinatura do webhook do Stripe (plataforma) inválida');
     }
 
     public function lastCallFailed(): bool
@@ -341,155 +276,6 @@ class StripePlatformGateway implements PlatformGateway
      */
     public static function toPayment(array $data): GatewayPayment
     {
-        $rawStatus = (string) ($data['status'] ?? '');
-        $charge = is_array($data['latest_charge'] ?? null) ? $data['latest_charge'] : [];
-        $errorCode = data_get($data, 'last_payment_error.code');
-        $expired = $errorCode === 'payment_intent_payment_attempt_expired';
-
-        $status = match ($rawStatus) {
-            'succeeded' => match (true) {
-                (bool) ($charge['disputed'] ?? false) => GatewayPaymentStatus::ChargedBack,
-                (bool) ($charge['refunded'] ?? false) || (int) ($charge['amount_refunded'] ?? 0) > 0 => GatewayPaymentStatus::Refunded,
-                default => GatewayPaymentStatus::Approved,
-            },
-            'processing' => GatewayPaymentStatus::InReview,
-            'canceled' => GatewayPaymentStatus::Cancelled,
-            'requires_payment_method' => $errorCode !== null ? GatewayPaymentStatus::Rejected : GatewayPaymentStatus::Pending,
-            default => GatewayPaymentStatus::Pending,
-        };
-
-        $cents = $rawStatus === 'succeeded' && (int) ($data['amount_received'] ?? 0) > 0 ? (int) $data['amount_received'] : (int) ($data['amount'] ?? 0);
-        $reference = data_get($data, 'metadata.reference');
-        $currency = (string) ($data['currency'] ?? '');
-
-        return new GatewayPayment(
-            id: (string) $data['id'],
-            status: $status,
-            rawStatus: $rawStatus,
-            statusDetail: is_string($errorCode) ? $errorCode : (isset($data['cancellation_reason']) ? (string) $data['cancellation_reason'] : null),
-            externalReference: is_string($reference) ? $reference : null,
-            amount: round($cents / 100, 2),
-            currency: $currency !== '' ? strtoupper($currency) : null,
-            collectorId: null,
-            raw: $data,
-            expired: $expired,
-        );
-    }
-
-    /**
-     * PaymentIntents com a referência ([] = nenhum; null = a API falhou). A busca do Stripe pode levar alguns segundos
-     * para indexar um PaymentIntent novo.
-     *
-     * @return list<array<string, mixed>>|null
-     */
-    private function searchByReference(string $reference): ?array
-    {
-        $data = $this->api->send('GET', '/payment_intents/search', [
-            'query' => "metadata['reference']:'".$reference."'",
-            'limit' => self::SEARCH_LIMIT,
-        ]);
-
-        if ($data === null) {
-            return null;
-        }
-
-        $intents = array_values(array_filter(
-            (array) data_get($data, 'data', []),
-            fn ($item): bool => is_array($item) && isset($item['id']) && data_get($item, 'metadata.reference') === $reference,
-        ));
-        usort($intents, fn (array $a, array $b): int => (int) ($b['created'] ?? 0) <=> (int) ($a['created'] ?? 0));
-
-        return $intents;
-    }
-
-    /**
-     * POST /payment_intents com Pix, confirmado na hora; null quando a API falhou ou não devolveu o QR.
-     *
-     * @param  list<array<string, mixed>>  $seen  PaymentIntents já encontrados com a referência (entram na Idempotency-Key)
-     * @return array<string, mixed>|null
-     */
-    private function createPixIntent(Raffle $raffle, string $reference, int $cents, array $seen): ?array
-    {
-        $seenIds = array_map(fn (array $intent): string => (string) $intent['id'], $seen);
-        sort($seenIds);
-
-        $params = [
-            'amount' => $cents,
-            'currency' => strtolower(PlatformSetting::FEE_CURRENCY),
-            'payment_method_types' => ['pix'],
-            'payment_method_data' => ['type' => 'pix'],
-            'payment_method_options' => ['pix' => ['expires_after_seconds' => self::PIX_EXPIRES_SECONDS]],
-            'confirm' => 'true',
-            'description' => Str::limit('Liberação da rifa '.$raffle->title, 250, ''),
-            'metadata' => ['reference' => $reference],
-        ];
-
-        $intent = $this->api->send('POST', '/payment_intents', $params, 'rl-pix-'.hash('sha256', json_encode($params).'|'.implode(',', $seenIds)));
-
-        if ($intent === null) {
-            return null;
-        }
-
-        if (($intent['status'] ?? null) !== 'requires_action' || data_get($intent, 'next_action.type') !== 'pix_display_qr_code') {
-            Log::warning('Stripe (plataforma): PaymentIntent Pix sem QR Code', ['raffle' => $raffle->id, 'status' => $intent['status'] ?? null]);
-
-            return null;
-        }
-
-        return $intent;
-    }
-
-    /**
-     * Pix a exibir: copia-e-cola (data), validade e a imagem PNG do QR baixada de image_url_png (vazia se o download falhar;
-     * o copia-e-cola continua valendo).
-     *
-     * @param  array<string, mixed>  $intent
-     */
-    private function pixCharge(array $intent): ?PixCharge
-    {
-        $qr = (array) data_get($intent, 'next_action.pix_display_qr_code', []);
-        $code = (string) ($qr['data'] ?? '');
-
-        if ($code === '') {
-            return null;
-        }
-
-        $expiresAt = (int) ($qr['expires_at'] ?? 0);
-
-        return new PixCharge(
-            id: (string) $intent['id'],
-            status: GatewayPaymentStatus::Pending,
-            qrCode: $code,
-            qrCodeBase64: self::downloadQrImage((string) ($qr['image_url_png'] ?? '')),
-            expiresAt: $expiresAt > 0 ? CarbonImmutable::createFromTimestamp($expiresAt) : null,
-        );
-    }
-
-    /** PNG do QR em base64; vazio quando a URL não é https ou o download falhou. */
-    private static function downloadQrImage(string $url): string
-    {
-        if (! str_starts_with($url, 'https://')) {
-            return '';
-        }
-
-        try {
-            $response = Http::timeout(10)->get($url);
-            $body = $response->body();
-
-            if (! $response->successful() || $body === '' || strlen($body) > self::QR_IMAGE_MAX_BYTES || ! str_starts_with($body, "\x89PNG")) {
-                return '';
-            }
-
-            return base64_encode($body);
-        } catch (Throwable $e) {
-            Log::warning('Stripe (plataforma): imagem do QR Code indisponível: '.class_basename($e));
-
-            return '';
-        }
-    }
-
-    private static function cents(float $amount): int
-    {
-        return (int) round($amount * 100);
+        return StripePaymentIntents::toPayment($data);
     }
 }

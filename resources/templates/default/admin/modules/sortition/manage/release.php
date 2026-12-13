@@ -1,6 +1,6 @@
 <section class="adm-card adm-manage-release" aria-labelledby="adm-manage-release-title">
   <header class="adm-manage-release__head">
-    <span class="adm-release__icon" aria-hidden="true"><i class="bi bi-rocket-takeoff"></i></span>
+    <span class="adm-release__icon" aria-hidden="true"><i class="bi bi-unlock"></i></span>
     <div>
       <h2 class="adm-manage-release__title" id="adm-manage-release-title">{{t:admin.manage.release.title}}</h2>
       <p class="adm-manage-release__text">{{t:admin.manage.release.text}}</p>

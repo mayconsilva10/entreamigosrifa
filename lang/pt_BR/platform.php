@@ -1030,7 +1030,7 @@ return [
             'active' => [
                 'label' => 'Gateway ativo',
                 'hint' => 'Só aparecem os gateways conectados. As credenciais são conferidas na API antes da troca.',
-                'switch_warning' => 'Ao trocar o gateway ativo, os Pix já emitidos no gateway anterior continuam valendo, mas só liberam a rifa pelo webhook dele (a tela do dono passa a consultar só o novo gateway). Mantenha o gateway anterior conectado, com o webhook funcionando, até esses Pix vencerem.',
+                'switch_short' => 'Ao trocar, os Pix já emitidos no gateway anterior só liberam a rifa pelo webhook dele: mantenha-o conectado até vencerem.',
                 'confirm_title' => 'Trocar o gateway ativo?',
                 'confirm_text' => 'As novas taxas passam a ser cobradas no gateway escolhido. Pix já emitidos no :previous só liberam a rifa pelo webhook dele: não desconecte o :previous enquanto houver Pix em aberto.',
                 'none' => 'gateway anterior',
@@ -1051,6 +1051,9 @@ return [
                 'key' => 'Chave',
                 'key_suffix' => 'final :suffix',
                 'connected_at' => 'Conectado em',
+                'minimum_short' => 'mínimo :amount',
+                'env_account' => 'Usando o token do .env (reserva)',
+                'no_account' => 'Nenhuma conta conectada',
             ],
             'fields' => [
                 'access_token' => 'Access token',
@@ -1081,6 +1084,7 @@ return [
             'replace_active' => 'Este é o gateway ativo: trocar por uma chave de outra conta faz os Pix já emitidos na conta anterior deixarem de ser consultados.',
             'connect' => 'Conectar',
             'reconnect' => 'Trocar credenciais',
+            'connect_named' => 'Conectar :gateway',
             'test' => 'Testar conexão',
             'disconnect' => [
                 'submit' => 'Desconectar',

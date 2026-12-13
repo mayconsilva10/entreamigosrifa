@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 /**
  * Conta do dono num gateway de pagamento (uma por gateway). As credenciais ficam criptografadas.
  *
- * @property array{access_token?: string|null, refresh_token?: string|null, manual_access_token?: string|null, api_key?: string|null, webhook_token?: string|null, webhook_id?: string|null}|null $credentials
+ * @property array{access_token?: string|null, refresh_token?: string|null, manual_access_token?: string|null, api_key?: string|null, webhook_token?: string|null, webhook_id?: string|null, webhook_secret?: string|null, pix_requires_tax_id?: string|null}|null $credentials
  */
 class GatewayAccount extends Model
 {
@@ -67,6 +67,17 @@ class GatewayAccount extends Model
         return $this->credential('access_token') !== ''
             || $this->credential('manual_access_token') !== ''
             || $this->credential('api_key') !== '';
+    }
+
+    /**
+     * Acrescenta (ou troca) credenciais sem mexer nas outras; null apaga a credencial. Só em conta conectada.
+     *
+     * @param  array<string, string|null>  $credentials
+     */
+    public function mergeCredentials(array $credentials): void
+    {
+        $merged = array_filter(array_merge($this->credentials ?? [], $credentials), fn (mixed $value): bool => $value !== null);
+        $this->forceFill(['credentials' => $merged])->save();
     }
 
     /** Conta do dono no gateway (null = nunca conectou). */

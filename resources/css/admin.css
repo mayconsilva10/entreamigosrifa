@@ -6118,7 +6118,7 @@ html[data-loading] button {
 }
 
 /* Recebimento da plataforma: situação + seletor do ativo no topo e uma linha por gateway do registro */
-#adm-settings-gateways {
+.adm-pgw-wrap {
     margin-bottom: 24px;
 }
 
@@ -6248,6 +6248,11 @@ html[data-loading] button {
     color: var(--ink-900);
     font-size: 0.9375rem;
     font-weight: 600;
+}
+
+/* "Não conectado" usa o tom cinza do expirado, sem o riscado */
+.adm-pgw__name .adm-badge--expired {
+    text-decoration: none;
 }
 
 .adm-pgw__meta,
